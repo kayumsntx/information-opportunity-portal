@@ -3,8 +3,16 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
 import AdSlot from '@/components/ads/AdSlot';
+import Breadcrumbs from '@/components/seo/Breadcrumbs';
+import {
+  buildArticleJsonLd,
+  buildBreadcrumbJsonLd,
+  buildJobPostingJsonLd,
+  escapeJsonLd,
+} from '@/lib/seo/jsonld';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
+const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000';
 
 interface PublicPostDetail {
   id: string;
@@ -13,6 +21,9 @@ interface PublicPostDetail {
   excerpt: string | null;
   content: string;
   featuredImage: string | null;
+  ogImage: string | null;
+  imageAlt: string | null;
+  focusKeyword: string | null;
   contentType: string;
   language: string;
   country: string | null;
@@ -21,17 +32,22 @@ interface PublicPostDetail {
   sourceUrl: string | null;
   applicationDeadline: string | null;
   publishedAt: string | null;
+  updatedAt: string | null;
   seoTitle: string | null;
   seoDescription: string | null;
-  author?: { username: string | null; email: string };
-  postCategories?: { category: { id: string; name: string; slug: string } }[];
+  canonicalUrl: string | null;
+  author?: {
+    email: string;
+    profile?: { displayName: string | null } | null;
+  };
+  postCategories?: { isPrimary: boolean; category: { id: string; name: string; slug: string } }[];
   postTags?: { tag: { id: string; name: string; slug: string } }[];
 }
 
 async function fetchPublicPost(slug: string): Promise<PublicPostDetail | null> {
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/public/posts/${encodeURIComponent(slug)}`, {
-      cache: 'no-store',
+      next: { revalidate: 60 },
     });
     if (!res.ok) return null;
     return res.json();
@@ -48,12 +64,37 @@ export async function generateMetadata({
   const { slug } = await params;
   const post = await fetchPublicPost(slug);
   if (!post) {
-    return { title: 'Post Not Found | Information & Opportunity Portal' };
+    return {
+      title: 'Post Not Found',
+      robots: { index: false, follow: false },
+    };
   }
+
+  const title = post.seoTitle || post.title;
+  const description = post.seoDescription || post.excerpt || undefined;
+  const canonical = post.canonicalUrl || `${SITE_URL}/posts/${post.slug}`;
+  const socialImage = post.ogImage || post.featuredImage || undefined;
+
   return {
-    title: post.seoTitle || `${post.title} | Information & Opportunity Portal`,
-    description: post.seoDescription || post.excerpt || undefined,
-    alternates: { canonical: `/posts/${post.slug}` },
+    title,
+    description,
+    keywords: post.focusKeyword ? [post.focusKeyword] : undefined,
+    alternates: { canonical },
+    openGraph: {
+      type: 'article',
+      title,
+      description,
+      url: canonical,
+      publishedTime: post.publishedAt ?? undefined,
+      modifiedTime: post.updatedAt ?? undefined,
+      images: socialImage ? [{ url: socialImage, alt: post.imageAlt || post.title }] : undefined,
+    },
+    twitter: {
+      card: 'summary_large_image',
+      title,
+      description,
+      images: socialImage ? [socialImage] : undefined,
+    },
   };
 }
 
@@ -69,12 +110,60 @@ async function PostDetailContent({
     notFound();
   }
 
+  const primaryCat =
+    post.postCategories?.find((c) => c.isPrimary)?.category ??
+    post.postCategories?.[0]?.category;
+  const postUrl = `${SITE_URL}/posts/${encodeURIComponent(post.slug)}`;
+  const authorName = post.author?.profile?.displayName || 'Editorial Team';
+
+  const breadcrumbItems = [
+    { label: 'Home', href: '/' },
+    { label: 'Search', href: '/search' },
+    ...(primaryCat
+      ? [{ label: primaryCat.name, href: `/search?category=${encodeURIComponent(primaryCat.slug)}` }]
+      : []),
+    { label: post.title },
+  ];
+
+  const schemas: unknown[] = [
+    buildBreadcrumbJsonLd([
+      { name: 'Home', url: `${SITE_URL}/` },
+      { name: 'Search', url: `${SITE_URL}/search` },
+      ...(primaryCat
+        ? [{ name: primaryCat.name, url: `${SITE_URL}/search?category=${encodeURIComponent(primaryCat.slug)}` }]
+        : []),
+      { name: post.title, url: postUrl },
+    ]),
+    buildArticleJsonLd({
+      title: post.seoTitle || post.title,
+      description: post.seoDescription || post.excerpt,
+      url: postUrl,
+      imageUrl: post.ogImage || post.featuredImage,
+      publishedAt: post.publishedAt,
+      updatedAt: post.updatedAt,
+      authorName,
+      isBlog: post.contentType === 'CAREER_GUIDE' || post.contentType === 'GENERAL_ARTICLE',
+    }),
+  ];
+
+  if (post.contentType === 'JOB') {
+    const jobSchema = buildJobPostingJsonLd({
+      title: post.title,
+      description: post.excerpt || post.content.slice(0, 300),
+      organization: post.organization || post.sourceName,
+      publishedAt: post.publishedAt,
+      applicationDeadline: post.applicationDeadline,
+      country: post.country,
+      url: postUrl,
+    });
+    if (jobSchema) schemas.push(jobSchema);
+  }
+
   return (
     <article className="max-w-3xl mx-auto bg-white rounded-2xl border border-slate-200 p-6 md:p-8 shadow-sm">
+      <Breadcrumbs items={breadcrumbItems} />
+
       <div className="mb-4 flex flex-wrap items-center gap-2 text-xs">
-        <Link href="/search" className="text-indigo-600 hover:underline font-medium">
-          ← Back to Search
-        </Link>
         <span className="px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-semibold">
           {post.contentType}
         </span>
@@ -91,6 +180,7 @@ async function PostDetailContent({
       <h1 className="text-2xl md:text-3xl font-bold text-slate-900 mb-3">{post.title}</h1>
 
       <div className="flex flex-wrap gap-4 text-xs text-slate-500 mb-6 pb-4 border-b border-slate-100">
+        <span>By <strong>{authorName}</strong></span>
         {post.organization && (
           <span>
             Organization: <strong>{post.organization}</strong>
@@ -109,7 +199,8 @@ async function PostDetailContent({
       {post.featuredImage && (
         <img
           src={post.featuredImage}
-          alt={post.title}
+          alt={post.imageAlt || post.title}
+          loading="lazy"
           className="w-full max-h-80 object-cover rounded-xl mb-6"
         />
       )}
@@ -124,6 +215,20 @@ async function PostDetailContent({
         {post.content}
       </div>
 
+      {post.sourceUrl && (
+        <div className="mt-6 text-xs text-slate-500">
+          Official Source:{' '}
+          <a
+            href={post.sourceUrl}
+            target="_blank"
+            rel="noopener noreferrer nofollow"
+            className="text-indigo-600 hover:underline"
+          >
+            {post.sourceName || post.sourceUrl}
+          </a>
+        </div>
+      )}
+
       {post.postTags && post.postTags.length > 0 && (
         <div className="mt-8 pt-4 border-t border-slate-100 flex flex-wrap gap-2">
           {post.postTags.map((pt) => (
@@ -137,6 +242,11 @@ async function PostDetailContent({
           ))}
         </div>
       )}
+
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: escapeJsonLd(schemas) }}
+      />
     </article>
   );
 }

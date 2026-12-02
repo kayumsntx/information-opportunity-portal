@@ -17,6 +17,8 @@ import { GroupsModule } from './groups/groups.module.js';
 import { RealtimeModule } from './realtime/realtime.module.js';
 import { WalletModule } from './wallet/wallet.module.js';
 import { AdvertisementsModule } from './advertisements/advertisements.module.js';
+import { PublicCacheModule } from './common/cache/public-cache.module.js';
+import { SeoModule } from './seo/seo.module.js';
 
 @Module({
   imports: [
@@ -40,6 +42,8 @@ import { AdvertisementsModule } from './advertisements/advertisements.module.js'
     RealtimeModule,
     WalletModule,
     AdvertisementsModule,
+    PublicCacheModule,
+    SeoModule,
   ],
   controllers: [AppController],
   providers: [

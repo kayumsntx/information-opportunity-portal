@@ -77,6 +77,18 @@ export class CreatePostDto {
   canonicalUrl?: string;
 
   @IsOptional()
+  @IsString()
+  focusKeyword?: string;
+
+  @IsOptional()
+  @IsString()
+  ogImage?: string;
+
+  @IsOptional()
+  @IsString()
+  imageAlt?: string;
+
+  @IsOptional()
   additionalImages?: unknown;
 
   @IsOptional()

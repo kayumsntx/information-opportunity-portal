@@ -3,6 +3,7 @@
 import { useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { fetchApi } from '@/lib/api';
+import SeoPreviewCard from '@/components/seo/SeoPreviewCard';
 
 const CONTENT_TYPES = ['JOB', 'EDUCATION', 'SCHOLARSHIP', 'MIGRATION', 'TRAINING', 'CAREER_GUIDE', 'GENERAL_ARTICLE'];
 
@@ -33,6 +34,9 @@ export default function AuthorCreatePostPage() {
     seoTitle: '',
     seoDescription: '',
     canonicalUrl: '',
+    focusKeyword: '',
+    ogImage: '',
+    imageAlt: '',
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -169,6 +173,28 @@ export default function AuthorCreatePostPage() {
               <label className="block text-sm font-medium mb-1">Canonical URL</label>
               <input className="w-full border rounded-lg px-3 py-2" value={form.canonicalUrl} onChange={set('canonicalUrl')} />
             </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-sm font-medium mb-1">Focus Keyword</label>
+                <input className="w-full border rounded-lg px-3 py-2" value={form.focusKeyword} onChange={set('focusKeyword')} />
+              </div>
+              <div>
+                <label className="block text-sm font-medium mb-1">Image Alt Text</label>
+                <input className="w-full border rounded-lg px-3 py-2" value={form.imageAlt} onChange={set('imageAlt')} />
+              </div>
+            </div>
+            <div>
+              <label className="block text-sm font-medium mb-1">Social Sharing Image (OG Image URL)</label>
+              <input className="w-full border rounded-lg px-3 py-2" value={form.ogImage} onChange={set('ogImage')} />
+            </div>
+            <SeoPreviewCard
+              title={form.title}
+              slug={form.slug}
+              seoTitle={form.seoTitle}
+              seoDescription={form.seoDescription}
+              focusKeyword={form.focusKeyword}
+              imageAlt={form.imageAlt}
+            />
           </div>
         </details>
       </div>

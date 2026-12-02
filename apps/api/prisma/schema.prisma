@@ -486,6 +486,9 @@ model Post {
   seoTitle           String?     @map("seo_title")
   seoDescription     String?     @map("seo_description") @db.Text
   canonicalUrl       String?     @map("canonical_url")
+  focusKeyword       String?     @map("focus_keyword")
+  ogImage            String?     @map("og_image")
+  imageAlt           String?     @map("image_alt")
   additionalImages   Json?       @map("additional_images")
   attachments        Json?       @map("attachments")
   sourceName         String?     @map("source_name")
@@ -606,6 +609,9 @@ model PostRevision {
   seoTitle        String?            @map("seo_title")
   seoDescription  String?            @map("seo_description") @db.Text
   canonicalUrl    String?            @map("canonical_url")
+  focusKeyword    String?            @map("focus_keyword")
+  ogImage         String?            @map("og_image")
+  imageAlt        String?            @map("image_alt")
   additionalImages Json?             @map("additional_images")
   attachments     Json?              @map("attachments")
   sourceName      String?            @map("source_name")

@@ -3,6 +3,13 @@ import GlobalSearchBar from '@/components/GlobalSearchBar';
 import NotificationBell from '@/components/NotificationBell';
 import AdSlot from '@/components/ads/AdSlot';
 import AdConsentBanner from '@/components/ads/AdConsentBanner';
+import {
+  buildOrganizationJsonLd,
+  buildWebSiteJsonLd,
+  escapeJsonLd,
+} from '@/lib/seo/jsonld';
+
+const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000';
 
 export default function Home() {
   return (
@@ -48,6 +55,15 @@ export default function Home() {
         </div>
       </main>
       <AdConsentBanner />
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{
+          __html: escapeJsonLd([
+            buildOrganizationJsonLd(SITE_URL),
+            buildWebSiteJsonLd(SITE_URL),
+          ]),
+        }}
+      />
     </div>
   );
 }

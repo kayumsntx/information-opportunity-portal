@@ -8,6 +8,7 @@ import {
 import { PrismaService } from '../database/prisma.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { WalletService } from '../wallet/wallet.service.js';
+import { PublicCacheService } from '../common/cache/public-cache.service.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import {
   PostStatus,
@@ -36,6 +37,7 @@ export class PostsService {
     private readonly prisma: PrismaService,
     @Optional() private readonly notifications?: NotificationsService,
     @Optional() private readonly walletService?: WalletService,
+    @Optional() private readonly publicCache?: PublicCacheService,
   ) {}
 
   // ─── Slug helpers ───────────────────────────────────────────────────────────
@@ -139,6 +141,9 @@ export class PostsService {
         seoTitle: dto.seoTitle,
         seoDescription: dto.seoDescription,
         canonicalUrl: dto.canonicalUrl,
+        focusKeyword: dto.focusKeyword,
+        ogImage: dto.ogImage,
+        imageAlt: dto.imageAlt,
         additionalImages: dto.additionalImages ? (dto.additionalImages as Prisma.InputJsonValue) : undefined,
         attachments: dto.attachments ? (dto.attachments as Prisma.InputJsonValue) : undefined,
         sourceName: dto.sourceName,
@@ -231,6 +236,9 @@ export class PostsService {
         seoTitle: dto.seoTitle,
         seoDescription: dto.seoDescription,
         canonicalUrl: dto.canonicalUrl,
+        focusKeyword: dto.focusKeyword,
+        ogImage: dto.ogImage,
+        imageAlt: dto.imageAlt,
         additionalImages: dto.additionalImages ? (dto.additionalImages as Prisma.InputJsonValue) : undefined,
         attachments: dto.attachments ? (dto.attachments as Prisma.InputJsonValue) : undefined,
         sourceName: dto.sourceName,
@@ -490,6 +498,9 @@ export class PostsService {
         seoTitle: dto.seoTitle,
         seoDescription: dto.seoDescription,
         canonicalUrl: dto.canonicalUrl,
+        focusKeyword: dto.focusKeyword,
+        ogImage: dto.ogImage,
+        imageAlt: dto.imageAlt,
         additionalImages: dto.additionalImages ? (dto.additionalImages as Prisma.InputJsonValue) : undefined,
         attachments: dto.attachments ? (dto.attachments as Prisma.InputJsonValue) : undefined,
         sourceName: dto.sourceName,
@@ -725,6 +736,7 @@ export class PostsService {
     });
 
     await this.walletService?.awardPointsForPublishedPost(postId, adminId);
+    this.publicCache?.invalidatePrefix('public:');
 
     return updatedPost;
   }
@@ -742,6 +754,7 @@ export class PostsService {
     });
 
     await this.walletService?.reversePointsForPost(postId, adminId, 'Post unpublished');
+    this.publicCache?.invalidatePrefix('public:');
 
     return updated;
   }
@@ -769,6 +782,7 @@ export class PostsService {
     if (post.status === PostStatus.PUBLISHED) {
       await this.walletService?.reversePointsForPost(postId, adminId, 'Post archived');
     }
+    this.publicCache?.invalidatePrefix('public:');
 
     return updatedPost;
   }

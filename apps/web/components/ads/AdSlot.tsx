@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import ResponsiveAdContainer from './ResponsiveAdContainer';
 import GoogleAdSense from './GoogleAdSense';
@@ -52,7 +52,7 @@ interface AdPlacementItem {
   campaigns: AdCampaignItem[];
 }
 
-export default function AdSlot({ placementKey }: { placementKey: string }) {
+function AdSlotInner({ placementKey }: { placementKey: string }) {
   const pathname = usePathname() || '/';
   const [config, setConfig] = useState<PublicAdConfig | null>(null);
   const [placement, setPlacement] = useState<AdPlacementItem | null>(null);
@@ -146,5 +146,13 @@ export default function AdSlot({ placementKey }: { placementKey: string }) {
         altText={activeCampaign.altText}
       />
     </ResponsiveAdContainer>
+  );
+}
+
+export default function AdSlot({ placementKey }: { placementKey: string }) {
+  return (
+    <Suspense fallback={null}>
+      <AdSlotInner placementKey={placementKey} />
+    </Suspense>
   );
 }
