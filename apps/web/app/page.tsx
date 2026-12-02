@@ -1,6 +1,8 @@
 import Link from 'next/link';
 import GlobalSearchBar from '@/components/GlobalSearchBar';
 import NotificationBell from '@/components/NotificationBell';
+import AdSlot from '@/components/ads/AdSlot';
+import AdConsentBanner from '@/components/ads/AdConsentBanner';
 
 export default function Home() {
   return (
@@ -31,6 +33,8 @@ export default function Home() {
           <GlobalSearchBar />
         </div>
 
+        <AdSlot placementKey="HOMEPAGE_TOP" />
+
         <div className="flex flex-wrap justify-center gap-2 text-xs">
           {['JOB', 'SCHOLARSHIP', 'MIGRATION', 'EDUCATION', 'TRAINING', 'CAREER_GUIDE'].map((type) => (
             <Link
@@ -43,6 +47,7 @@ export default function Home() {
           ))}
         </div>
       </main>
+      <AdConsentBanner />
     </div>
   );
 }

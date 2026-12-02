@@ -16,6 +16,7 @@ import { ChatModule } from './chat/chat.module.js';
 import { GroupsModule } from './groups/groups.module.js';
 import { RealtimeModule } from './realtime/realtime.module.js';
 import { WalletModule } from './wallet/wallet.module.js';
+import { AdvertisementsModule } from './advertisements/advertisements.module.js';
 
 @Module({
   imports: [
@@ -38,6 +39,7 @@ import { WalletModule } from './wallet/wallet.module.js';
     GroupsModule,
     RealtimeModule,
     WalletModule,
+    AdvertisementsModule,
   ],
   controllers: [AppController],
   providers: [

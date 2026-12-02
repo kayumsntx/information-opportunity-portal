@@ -2,6 +2,7 @@ import { Suspense } from 'react';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
+import AdSlot from '@/components/ads/AdSlot';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
 
@@ -156,6 +157,7 @@ export default function PublicPostDetailPage({
       >
         <PostDetailContent params={params} />
       </Suspense>
+      <AdSlot placementKey="ARTICLE_BOTTOM" />
     </div>
   );
 }

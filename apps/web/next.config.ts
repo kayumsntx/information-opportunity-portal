@@ -28,10 +28,11 @@ const securityHeaders = [
     key: "Content-Security-Policy",
     value: [
       "default-src 'self'",
-      "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
+      "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://pagead2.googlesyndication.com https://googleads.g.doubleclick.net",
       "style-src 'self' 'unsafe-inline'",
       "img-src 'self' data: blob: https:",
       `connect-src 'self' ${apiUrl} ${wsUrl} https: wss:`,
+      "frame-src 'self' https://googleads.g.doubleclick.net https://tpc.googlesyndication.com",
       "font-src 'self' data:",
       "frame-ancestors 'none'",
       "base-uri 'self'",

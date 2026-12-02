@@ -1147,3 +1147,134 @@ model WithdrawalRequest {
   @@index([status, createdAt])
   @@map("withdrawal_requests")
 }
+
+
+// ============================================================================
+// 10. ADVERTISEMENT & GOOGLE ADSENSE MANAGEMENT SYSTEM
+// ============================================================================
+
+enum AdProviderType {
+  GOOGLE_ADSENSE
+  DIRECT_ADVERTISEMENT
+  CUSTOM_HTML
+}
+
+enum AdPlacementKey {
+  HEADER
+  HOMEPAGE_TOP
+  HOMEPAGE_MIDDLE
+  HOMEPAGE_BOTTOM
+  SIDEBAR
+  ARTICLE_TOP
+  ARTICLE_MIDDLE
+  ARTICLE_BOTTOM
+  SEARCH_RESULTS
+  FOOTER
+}
+
+enum AdCampaignStatus {
+  DRAFT
+  SCHEDULED
+  ACTIVE
+  PAUSED
+  COMPLETED
+  REJECTED
+}
+
+enum AdTargetDevice {
+  ALL
+  DESKTOP
+  MOBILE
+}
+
+model AdvertisementProvider {
+  id              String         @id @default(uuid())
+  name            String
+  type            AdProviderType @unique
+  isEnabled       Boolean        @default(false) @map("is_enabled")
+  publisherId     String?        @map("publisher_id")
+  adsenseClientId String?        @map("adsense_client_id")
+  autoAdsEnabled  Boolean        @default(false) @map("auto_ads_enabled")
+  configJson      Json?          @map("config_json")
+  createdAt       DateTime       @default(now()) @map("created_at")
+  updatedAt       DateTime       @updatedAt @map("updated_at")
+
+  @@map("advertisement_providers")
+}
+
+model AdPlacement {
+  id             String         @id @default(uuid())
+  name           String
+  placementKey   AdPlacementKey @unique @map("placement_key")
+  providerType   AdProviderType @map("provider_type")
+  adFormat       String         @default("auto") @map("ad_format")
+  adsenseSlotId  String?        @map("adsense_slot_id")
+  desktopVisible Boolean        @default(true) @map("desktop_visible")
+  mobileVisible  Boolean        @default(true) @map("mobile_visible")
+  isEnabled      Boolean        @default(false) @map("is_enabled")
+  priority       Int            @default(0)
+  displayRules   Json?          @map("display_rules")
+  createdAt      DateTime       @default(now()) @map("created_at")
+  updatedAt      DateTime       @updatedAt @map("updated_at")
+
+  campaigns AdCampaign[]
+
+  @@index([isEnabled, priority])
+  @@map("ad_placements")
+}
+
+model AdCampaign {
+  id             String           @id @default(uuid())
+  title          String
+  advertiserName String           @map("advertiser_name")
+  bannerImageUrl String           @map("banner_image_url")
+  destinationUrl String           @map("destination_url")
+  altText        String           @map("alt_text")
+  placementId    String           @map("placement_id")
+  startDate      DateTime         @map("start_date")
+  endDate        DateTime         @map("end_date")
+  status         AdCampaignStatus @default(DRAFT)
+  priority       Int              @default(0)
+  targetDevice   AdTargetDevice   @default(ALL) @map("target_device")
+  sanitizedHtml  String?          @map("sanitized_html") @db.Text
+  createdById    String?          @map("created_by_id")
+  createdAt      DateTime         @default(now()) @map("created_at")
+  updatedAt      DateTime         @updatedAt @map("updated_at")
+
+  placement AdPlacement  @relation(fields: [placementId], references: [id], onDelete: Cascade)
+  creatives AdCreative[]
+
+  @@index([placementId, status, startDate, endDate])
+  @@map("ad_campaigns")
+}
+
+model AdCreative {
+  id         String   @id @default(uuid())
+  campaignId String   @map("campaign_id")
+  title      String
+  imageUrl   String   @map("image_url")
+  altText    String   @map("alt_text")
+  width      Int?
+  height     Int?
+  isActive   Boolean  @default(true) @map("is_active")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  campaign AdCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@index([campaignId])
+  @@map("ad_creatives")
+}
+
+model AdvertisementSettings {
+  id              String   @id @default(uuid())
+  adsEnabled      Boolean  @default(false) @map("ads_enabled")
+  adsTxtContent   String?  @map("ads_txt_content") @db.Text
+  consentRequired Boolean  @default(true) @map("consent_required")
+  excludedPaths   Json?    @map("excluded_paths")
+  updatedById     String?  @map("updated_by_id")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  @@map("advertisement_settings")
+}

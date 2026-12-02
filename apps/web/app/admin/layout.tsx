@@ -18,6 +18,7 @@ import {
   Clock,
   Flag,
   Wallet,
+  Megaphone,
 } from 'lucide-react';
 
 interface AdminLayoutProps {
@@ -40,6 +41,7 @@ function NavLinks({
     { name: 'Categories', href: '/admin/categories', icon: FolderTree },
     { name: 'Authors', href: '/admin/authors', icon: Users },
     { name: 'Points & Earnings', href: '/admin/wallet', icon: Wallet },
+    { name: 'Advertisements', href: '/admin/advertisements', icon: Megaphone },
     { name: 'Chat Reports', href: '/admin/chat-reports', icon: Flag },
     { name: 'Group Reports', href: '/admin/group-reports', icon: Flag },
     { name: 'Roles & RBAC', href: '/admin/roles', icon: Shield },
