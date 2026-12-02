@@ -64,6 +64,76 @@ enum ApprovalAction {
   CHANGES_REQUESTED
 }
 
+enum GroupVisibility {
+  PUBLIC
+  PRIVATE
+}
+
+enum GroupStatus {
+  ACTIVE
+  ARCHIVED
+  SUSPENDED
+}
+
+enum GroupMemberRole {
+  OWNER
+  MODERATOR
+  MEMBER
+}
+
+enum GroupMemberStatus {
+  ACTIVE
+  MUTED
+  BANNED
+  LEFT
+}
+
+enum JoinRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum InvitationStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+  EXPIRED
+}
+
+enum MessageDeliveryStatus {
+  SENT
+  DELIVERED
+  READ
+}
+
+enum ReportTargetType {
+  USER
+  PRIVATE_MESSAGE
+  GROUP_MESSAGE
+  GROUP
+}
+
+enum ReportStatus {
+  PENDING
+  REVIEWED
+  RESOLVED
+  DISMISSED
+}
+
+enum NotificationType {
+  PRIVATE_MESSAGE
+  GROUP_MESSAGE
+  GROUP_INVITATION
+  JOIN_REQUEST
+  JOIN_REQUEST_APPROVED
+  JOIN_REQUEST_REJECTED
+  MEMBER_REMOVED
+  MEMBER_BANNED
+  MODERATOR_ASSIGNED
+  MODERATION_ACTION
+}
+
 // ============================================================================
 // 1. USER MANAGEMENT
 // ============================================================================
@@ -92,6 +162,28 @@ model User {
   reviewedApprovals PostApproval[]   @relation("ReviewerApprovals")
   auditLogs         AuditLog[]       @relation("UserAuditLogs")
 
+  // Community & Chat Relations
+  conversationMemberships ConversationMember[]
+  sentPrivateMessages     Message[]            @relation("UserSentMessages")
+  messageReadReceipts     MessageReadReceipt[]
+  blocksInitiated         ChatBlock[]          @relation("UserBlocksInitiated")
+  blocksReceived          ChatBlock[]          @relation("UserBlocksReceived")
+  ownedGroups             ChatGroup[]          @relation("GroupOwner")
+  groupMemberships        GroupMember[]
+  sentGroupInvitations    GroupInvitation[]    @relation("GroupInviter")
+  receivedGroupInvitations GroupInvitation[]   @relation("GroupInvitee")
+  groupJoinRequests       GroupJoinRequest[]   @relation("GroupJoinRequester")
+  reviewedJoinRequests    GroupJoinRequest[]   @relation("GroupJoinReviewer")
+  sentGroupMessages       GroupMessage[]       @relation("UserGroupMessages")
+  deletedGroupMessages    GroupMessage[]       @relation("GroupMessageDeleter")
+  groupModerationActions  GroupModerationLog[] @relation("GroupModerationActor")
+  groupModerationTargets  GroupModerationLog[] @relation("GroupModerationTarget")
+  uploadedAttachments     MessageAttachment[]  @relation("UserUploadedAttachments")
+  submittedChatReports    ChatReport[]         @relation("ChatReportSubmitter")
+  receivedUserReports     ChatReport[]         @relation("ChatReportTargetUser")
+  reviewedChatReports     ChatReport[]         @relation("ChatReportReviewer")
+  notifications           Notification[]       @relation("UserNotifications")
+
   @@index([status])
   @@index([createdAt])
   @@map("users")
@@ -108,6 +200,8 @@ model UserProfile {
   location          String?
   country           String?
   preferredLanguage String?  @default("en") @map("preferred_language")
+  showOnlineStatus  Boolean  @default(true) @map("show_online_status")
+  lastSeenAt        DateTime? @map("last_seen_at")
   createdAt         DateTime @default(now()) @map("created_at")
   updatedAt         DateTime @updatedAt @map("updated_at")
 
@@ -329,6 +423,9 @@ model Post {
   sourceUrl          String?     @map("source_url")
   sourcePublicationDate DateTime? @map("source_publication_date")
   lastVerifiedDate   DateTime?   @map("last_verified_date")
+  country            String?
+  organization       String?
+  applicationDeadline DateTime?  @map("application_deadline")
   isFeatured         Boolean     @default(false) @map("is_featured")
   viewsCount         Int         @default(0) @map("views_count")
   hasPendingRevision Boolean     @default(false) @map("has_pending_revision")
@@ -353,6 +450,11 @@ model Post {
   @@index([isFeatured])
   @@index([publishedAt])
   @@index([createdAt])
+  @@index([country])
+  @@index([organization])
+  @@index([applicationDeadline])
+  @@index([status, publishedAt])
+  @@index([status, contentType])
   @@map("posts")
 }
 
@@ -510,4 +612,292 @@ model AuditLog {
   @@index([action])
   @@index([createdAt])
   @@map("audit_logs")
+}
+
+
+// ============================================================================
+// 8. COMMUNITY, PRIVATE CHAT, GROUPS, MODERATION & NOTIFICATIONS
+// ============================================================================
+
+model Conversation {
+  id            String    @id @default(uuid())
+  lastMessageAt DateTime? @map("last_message_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  members  ConversationMember[]
+  messages Message[]
+
+  @@index([lastMessageAt])
+  @@map("conversations")
+}
+
+model ConversationMember {
+  id             String    @id @default(uuid())
+  conversationId String    @map("conversation_id")
+  userId         String    @map("user_id")
+  lastReadAt     DateTime? @map("last_read_at")
+  joinedAt       DateTime  @default(now()) @map("joined_at")
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([conversationId, userId])
+  @@index([userId])
+  @@map("conversation_members")
+}
+
+model Message {
+  id             String                @id @default(uuid())
+  conversationId String                @map("conversation_id")
+  senderId       String                @map("sender_id")
+  replyToId      String?               @map("reply_to_id")
+  content        String                @db.Text
+  deliveryStatus MessageDeliveryStatus @default(SENT) @map("delivery_status")
+  isEdited       Boolean               @default(false) @map("is_edited")
+  editedAt       DateTime?             @map("edited_at")
+  isDeleted      Boolean               @default(false) @map("is_deleted")
+  deletedAt      DateTime?             @map("deleted_at")
+  createdAt      DateTime              @default(now()) @map("created_at")
+  updatedAt      DateTime              @updatedAt @map("updated_at")
+
+  conversation Conversation         @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender       User                 @relation("UserSentMessages", fields: [senderId], references: [id], onDelete: Cascade)
+  replyTo      Message?             @relation("PrivateMessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies      Message[]            @relation("PrivateMessageReplies")
+  attachments  MessageAttachment[]
+  readReceipts MessageReadReceipt[]
+  reports      ChatReport[]         @relation("PrivateMessageReports")
+
+  @@index([conversationId, createdAt])
+  @@index([senderId])
+  @@map("messages")
+}
+
+model MessageReadReceipt {
+  id          String    @id @default(uuid())
+  messageId   String    @map("message_id")
+  userId      String    @map("user_id")
+  deliveredAt DateTime? @map("delivered_at")
+  readAt      DateTime? @map("read_at")
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, userId])
+  @@index([userId])
+  @@map("message_read_receipts")
+}
+
+model ChatBlock {
+  id        String   @id @default(uuid())
+  blockerId String   @map("blocker_id")
+  blockedId String   @map("blocked_id")
+  reason    String?
+  createdAt DateTime @default(now()) @map("created_at")
+
+  blocker User @relation("UserBlocksInitiated", fields: [blockerId], references: [id], onDelete: Cascade)
+  blocked User @relation("UserBlocksReceived", fields: [blockedId], references: [id], onDelete: Cascade)
+
+  @@unique([blockerId, blockedId])
+  @@index([blockedId])
+  @@map("chat_blocks")
+}
+
+model ChatGroup {
+  id                   String          @id @default(uuid())
+  name                 String
+  slug                 String          @unique
+  description          String?         @db.Text
+  imageUrl             String?         @map("image_url")
+  visibility           GroupVisibility @default(PUBLIC)
+  status               GroupStatus     @default(ACTIVE)
+  rules                String?         @db.Text
+  allowModRemoveMember Boolean         @default(true) @map("allow_mod_remove_member")
+  ownerId              String          @map("owner_id")
+  memberCount          Int             @default(1) @map("member_count")
+  createdAt            DateTime        @default(now()) @map("created_at")
+  updatedAt            DateTime        @updatedAt @map("updated_at")
+
+  owner          User                 @relation("GroupOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  members        GroupMember[]
+  invitations    GroupInvitation[]
+  joinRequests   GroupJoinRequest[]
+  messages       GroupMessage[]
+  moderationLogs GroupModerationLog[]
+  reports        ChatReport[]         @relation("GroupReports")
+
+  @@index([visibility, status])
+  @@index([ownerId])
+  @@map("chat_groups")
+}
+
+model GroupMember {
+  id         String            @id @default(uuid())
+  groupId    String            @map("group_id")
+  userId     String            @map("user_id")
+  role       GroupMemberRole   @default(MEMBER)
+  status     GroupMemberStatus @default(ACTIVE)
+  mutedUntil DateTime?         @map("muted_until")
+  banReason  String?           @map("ban_reason")
+  joinedAt   DateTime          @default(now()) @map("joined_at")
+  updatedAt  DateTime          @updatedAt @map("updated_at")
+
+  group ChatGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  user  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([groupId, userId])
+  @@index([userId, status])
+  @@index([groupId, role, status])
+  @@map("group_members")
+}
+
+model GroupInvitation {
+  id        String           @id @default(uuid())
+  groupId   String           @map("group_id")
+  inviterId String           @map("inviter_id")
+  inviteeId String           @map("invitee_id")
+  status    InvitationStatus @default(PENDING)
+  expiresAt DateTime?        @map("expires_at")
+  createdAt DateTime         @default(now()) @map("created_at")
+  updatedAt DateTime         @updatedAt @map("updated_at")
+
+  group   ChatGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  inviter User      @relation("GroupInviter", fields: [inviterId], references: [id], onDelete: Cascade)
+  invitee User      @relation("GroupInvitee", fields: [inviteeId], references: [id], onDelete: Cascade)
+
+  @@index([groupId, inviteeId, status])
+  @@map("group_invitations")
+}
+
+model GroupJoinRequest {
+  id           String            @id @default(uuid())
+  groupId      String            @map("group_id")
+  userId       String            @map("user_id")
+  message      String?           @db.Text
+  status       JoinRequestStatus @default(PENDING)
+  reviewedById String?           @map("reviewed_by_id")
+  reviewedAt   DateTime?         @map("reviewed_at")
+  createdAt    DateTime          @default(now()) @map("created_at")
+  updatedAt    DateTime          @updatedAt @map("updated_at")
+
+  group      ChatGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  user       User      @relation("GroupJoinRequester", fields: [userId], references: [id], onDelete: Cascade)
+  reviewedBy User?     @relation("GroupJoinReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  @@index([groupId, userId, status])
+  @@map("group_join_requests")
+}
+
+model GroupMessage {
+  id          String    @id @default(uuid())
+  groupId     String    @map("group_id")
+  senderId    String    @map("sender_id")
+  replyToId   String?   @map("reply_to_id")
+  content     String    @db.Text
+  isEdited    Boolean   @default(false) @map("is_edited")
+  editedAt    DateTime? @map("edited_at")
+  isDeleted   Boolean   @default(false) @map("is_deleted")
+  deletedAt   DateTime? @map("deleted_at")
+  deletedById String?   @map("deleted_by_id")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  group       ChatGroup           @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  sender      User                @relation("UserGroupMessages", fields: [senderId], references: [id], onDelete: Cascade)
+  deletedBy   User?               @relation("GroupMessageDeleter", fields: [deletedById], references: [id], onDelete: SetNull)
+  replyTo     GroupMessage?       @relation("GroupMessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies     GroupMessage[]      @relation("GroupMessageReplies")
+  attachments MessageAttachment[]
+  reports     ChatReport[]        @relation("GroupMessageReports")
+
+  @@index([groupId, createdAt])
+  @@index([senderId])
+  @@map("group_messages")
+}
+
+model MessageAttachment {
+  id             String   @id @default(uuid())
+  messageId      String?  @map("message_id")
+  groupMessageId String?  @map("group_message_id")
+  uploaderId     String   @map("uploader_id")
+  fileName       String   @map("file_name")
+  storedKey      String   @map("stored_key")
+  mimeType       String   @map("mime_type")
+  fileSize       Int      @map("file_size")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  message      Message?      @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  groupMessage GroupMessage? @relation(fields: [groupMessageId], references: [id], onDelete: Cascade)
+  uploader     User          @relation("UserUploadedAttachments", fields: [uploaderId], references: [id], onDelete: Cascade)
+
+  @@index([messageId])
+  @@index([groupMessageId])
+  @@index([uploaderId])
+  @@map("message_attachments")
+}
+
+model GroupModerationLog {
+  id              String   @id @default(uuid())
+  groupId         String   @map("group_id")
+  actorId         String   @map("actor_id")
+  targetUserId    String?  @map("target_user_id")
+  targetMessageId String?  @map("target_message_id")
+  action          String
+  reason          String?  @db.Text
+  metadata        Json?
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  group      ChatGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  actor      User      @relation("GroupModerationActor", fields: [actorId], references: [id], onDelete: Cascade)
+  targetUser User?     @relation("GroupModerationTarget", fields: [targetUserId], references: [id], onDelete: SetNull)
+
+  @@index([groupId, createdAt])
+  @@map("group_moderation_logs")
+}
+
+model ChatReport {
+  id             String           @id @default(uuid())
+  reporterId     String           @map("reporter_id")
+  targetType     ReportTargetType @map("target_type")
+  reportedUserId String?          @map("reported_user_id")
+  messageId      String?          @map("message_id")
+  groupMessageId String?          @map("group_message_id")
+  groupId        String?          @map("group_id")
+  reason         String
+  details        String?          @db.Text
+  status         ReportStatus     @default(PENDING)
+  reviewedById   String?          @map("reviewed_by_id")
+  resolutionNote String?          @map("resolution_note") @db.Text
+  reviewedAt     DateTime?        @map("reviewed_at")
+  createdAt      DateTime         @default(now()) @map("created_at")
+  updatedAt      DateTime         @updatedAt @map("updated_at")
+
+  reporter     User          @relation("ChatReportSubmitter", fields: [reporterId], references: [id], onDelete: Cascade)
+  reportedUser User?         @relation("ChatReportTargetUser", fields: [reportedUserId], references: [id], onDelete: SetNull)
+  message      Message?      @relation("PrivateMessageReports", fields: [messageId], references: [id], onDelete: SetNull)
+  groupMessage GroupMessage? @relation("GroupMessageReports", fields: [groupMessageId], references: [id], onDelete: SetNull)
+  group        ChatGroup?    @relation("GroupReports", fields: [groupId], references: [id], onDelete: SetNull)
+  reviewedBy   User?         @relation("ChatReportReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  @@index([targetType, status])
+  @@index([reporterId])
+  @@map("chat_reports")
+}
+
+model Notification {
+  id        String           @id @default(uuid())
+  userId    String           @map("user_id")
+  type      NotificationType
+  title     String
+  body      String           @db.Text
+  data      Json?
+  isRead    Boolean          @default(false) @map("is_read")
+  readAt    DateTime?        @map("read_at")
+  createdAt DateTime         @default(now()) @map("created_at")
+
+  user User @relation("UserNotifications", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead, createdAt])
+  @@map("notifications")
 }

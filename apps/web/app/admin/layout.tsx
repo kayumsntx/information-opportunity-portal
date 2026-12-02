@@ -13,6 +13,8 @@ import {
   Globe,
   Settings,
   ChevronRight,
+  FileText,
+  Clock,
 } from 'lucide-react';
 
 interface AdminLayoutProps {
@@ -30,6 +32,8 @@ function NavLinks({
 
   const navigation = [
     { name: 'Dashboard', href: '/admin', icon: LayoutDashboard },
+    { name: 'Posts', href: '/admin/posts', icon: FileText },
+    { name: 'Pending Reviews', href: '/admin/posts/pending', icon: Clock },
     { name: 'Categories', href: '/admin/categories', icon: FolderTree },
     { name: 'Authors', href: '/admin/authors', icon: Users },
     { name: 'Roles & RBAC', href: '/admin/roles', icon: Shield },

@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
+import { fetchApi } from '@/lib/api';
 
 interface Post {
   id: string;
@@ -14,7 +15,7 @@ interface Post {
   publishedAt: string | null;
   createdAt: string;
   author: { id: string; email: string; username: string | null };
-  categories: { category: { id: string; name: string; slug: string }; isPrimary: boolean }[];
+  postCategories: { category: { id: string; name: string; slug: string }; isPrimary: boolean }[];
 }
 
 const STATUS_COLORS: Record<string, string> = {
@@ -42,9 +43,7 @@ export default function AdminPostsPage() {
       if (search) params.set('search', search);
       if (status) params.set('status', status);
       if (contentType) params.set('contentType', contentType);
-      const res = await fetch(`/api/admin/posts?${params}`);
-      if (!res.ok) return;
-      const data = await res.json();
+      const data = await fetchApi<{ data: Post[]; total: number }>(`/api/v1/admin/posts?${params}`);
       setPosts(data.data ?? []);
       setTotal(data.total ?? 0);
     } finally {
@@ -55,9 +54,8 @@ export default function AdminPostsPage() {
   useEffect(() => { void fetchPosts(); }, [fetchPosts]);
 
   const handleAction = async (id: string, action: string, body?: unknown) => {
-    await fetch(`/api/admin/posts/${id}/${action}`, {
+    await fetchApi(`/api/v1/admin/posts/${id}/${action}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
       body: body ? JSON.stringify(body) : undefined,
     });
     void fetchPosts();
@@ -65,7 +63,7 @@ export default function AdminPostsPage() {
 
   const handleDelete = async (id: string) => {
     if (!confirm('Delete this post?')) return;
-    await fetch(`/api/admin/posts/${id}`, { method: 'DELETE' });
+    await fetchApi(`/api/v1/admin/posts/${id}`, { method: 'DELETE' });
     void fetchPosts();
   };
 
@@ -141,7 +139,7 @@ export default function AdminPostsPage() {
                 </td>
                 <td className="px-4 py-3 text-gray-500">{post.author?.username ?? post.author?.email}</td>
                 <td className="px-4 py-3 text-gray-500">
-                  {post.categories?.map((pc) => pc.category.name).join(', ')}
+                  {post.postCategories?.map((pc) => pc.category.name).join(', ')}
                 </td>
                 <td className="px-4 py-3 text-gray-500">
                   {post.publishedAt

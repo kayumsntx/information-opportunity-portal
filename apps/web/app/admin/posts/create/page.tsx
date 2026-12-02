@@ -2,6 +2,7 @@
 
 import { useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
+import { fetchApi } from '@/lib/api';
 
 const CONTENT_TYPES = ['JOB','EDUCATION','SCHOLARSHIP','MIGRATION','TRAINING','CAREER_GUIDE','GENERAL_ARTICLE'];
 
@@ -44,25 +45,18 @@ export default function CreateAdminPostPage() {
         sourcePublicationDate: form.sourcePublicationDate || undefined,
       };
 
-      const res = await fetch('/api/author/posts', {
+      const post = await fetchApi<{ id: string }>('/api/v1/author/posts', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
 
-      if (!res.ok) {
-        const err = await res.json();
-        setError(err.message ?? 'Failed to create post');
-        return;
-      }
-
-      const post = await res.json();
-
       if (action === 'submit') {
-        await fetch(`/api/author/posts/${post.id}/submit`, { method: 'POST' });
+        await fetchApi(`/api/v1/author/posts/${post.id}/submit`, { method: 'POST' });
       }
 
       router.push('/admin/posts');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create post');
     } finally {
       setSaving(false);
     }

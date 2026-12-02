@@ -4,7 +4,6 @@ import { PostStatus, PostRevisionStatus, ContentType } from '../generated/prisma
 import {
   ForbiddenException,
   BadRequestException,
-  NotFoundException,
 } from '@nestjs/common';
 
 // ─── Mock Prisma ─────────────────────────────────────────────────────────────
@@ -152,9 +151,12 @@ describe('PostsService', () => {
     ).rejects.toThrow(ForbiddenException);
   });
 
-  // 4. Author cannot directly publish a post
+  // 4. Author cannot directly publish / re-submit a PENDING post
   it('should throw BadRequestException if trying to submit an already PENDING post', async () => {
-    prisma.post.findUnique.mockResolvedValueOnce({ ...mockPost, status: PostStatus.PENDING });
+    const pendingPost = { ...mockPost, status: PostStatus.PENDING };
+    prisma.post.findUnique
+      .mockResolvedValueOnce(pendingPost)
+      .mockResolvedValueOnce(pendingPost);
 
     await expect(service.submitForReview('post-1', 'user-1', {})).rejects.toThrow(
       BadRequestException,

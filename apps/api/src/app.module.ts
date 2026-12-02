@@ -9,6 +9,11 @@ import { CategoriesModule } from './categories/categories.module.js';
 import { AuthorsModule } from './authors/authors.module.js';
 import { PostsModule } from './posts/posts.module.js';
 import { StorageModule } from './storage/storage.module.js';
+import { SearchModule } from './search/search.module.js';
+import { NotificationsModule } from './notifications/notifications.module.js';
+import { ChatModule } from './chat/chat.module.js';
+import { GroupsModule } from './groups/groups.module.js';
+import { RealtimeModule } from './realtime/realtime.module.js';
 
 @Module({
   imports: [
@@ -25,6 +30,11 @@ import { StorageModule } from './storage/storage.module.js';
     AuthorsModule,
     PostsModule,
     StorageModule,
+    SearchModule,
+    NotificationsModule,
+    ChatModule,
+    GroupsModule,
+    RealtimeModule,
   ],
   controllers: [AppController],
   providers: [AppService],

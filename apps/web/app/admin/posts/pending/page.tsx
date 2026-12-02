@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
+import { fetchApi } from '@/lib/api';
 
 interface PendingPost {
   id: string;
@@ -8,7 +9,7 @@ interface PendingPost {
   contentType: string;
   author: { email: string; username: string | null };
   updatedAt: string;
-  categories: { category: { name: string }; isPrimary: boolean }[];
+  postCategories: { category: { name: string }; isPrimary: boolean }[];
 }
 
 export default function PendingPostsPage() {
@@ -19,22 +20,27 @@ export default function PendingPostsPage() {
 
   const fetchPending = useCallback(async () => {
     setLoading(true);
-    const res = await fetch('/api/admin/posts/pending');
-    if (res.ok) setPosts(await res.json());
-    setLoading(false);
+    try {
+      const data = await fetchApi<PendingPost[]>('/api/v1/admin/posts/pending');
+      setPosts(data ?? []);
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   useEffect(() => { void fetchPending(); }, [fetchPending]);
 
   const handleAction = async (id: string, action: string, body?: unknown) => {
     setActionLoading(`${id}-${action}`);
-    await fetch(`/api/admin/posts/${id}/${action}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: body ? JSON.stringify(body) : undefined,
-    });
-    setActionLoading(null);
-    void fetchPending();
+    try {
+      await fetchApi(`/api/v1/admin/posts/${id}/${action}`, {
+        method: 'POST',
+        body: body ? JSON.stringify(body) : undefined,
+      });
+    } finally {
+      setActionLoading(null);
+      void fetchPending();
+    }
   };
 
   return (
@@ -54,7 +60,7 @@ export default function PendingPostsPage() {
                   <h2 className="font-semibold text-lg">{post.title}</h2>
                   <p className="text-sm text-gray-500">
                     {post.contentType} • {post.author?.username ?? post.author?.email} •{' '}
-                    {post.categories?.map((pc) => pc.category.name).join(', ')} •{' '}
+                    {post.postCategories?.map((pc) => pc.category.name).join(', ')} •{' '}
                     Submitted {new Date(post.updatedAt).toLocaleDateString()}
                   </p>
                 </div>

@@ -3,9 +3,9 @@ import {
   ForbiddenException,
   NotFoundException,
   BadRequestException,
-  ConflictException,
 } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service.js';
+import type { Prisma } from '../generated/prisma/client.js';
 import {
   PostStatus,
   PostRevisionStatus,
@@ -22,8 +22,8 @@ import { PostQueryDto } from './dto/post-query.dto.js';
 
 const POST_INCLUDE = {
   author: { select: { id: true, email: true, username: true } },
-  categories: { include: { category: { select: { id: true, name: true, slug: true } } } },
-  tags: { include: { tag: { select: { id: true, name: true, slug: true } } } },
+  postCategories: { include: { category: { select: { id: true, name: true, slug: true } } } },
+  postTags: { include: { tag: { select: { id: true, name: true, slug: true } } } },
 };
 
 @Injectable()
@@ -131,15 +131,18 @@ export class PostsService {
         seoTitle: dto.seoTitle,
         seoDescription: dto.seoDescription,
         canonicalUrl: dto.canonicalUrl,
-        additionalImages: dto.additionalImages ?? undefined,
-        attachments: dto.attachments ?? undefined,
+        additionalImages: dto.additionalImages ? (dto.additionalImages as Prisma.InputJsonValue) : undefined,
+        attachments: dto.attachments ? (dto.attachments as Prisma.InputJsonValue) : undefined,
         sourceName: dto.sourceName,
         sourceUrl: dto.sourceUrl,
         sourcePublicationDate: dto.sourcePublicationDate ? new Date(dto.sourcePublicationDate) : undefined,
         lastVerifiedDate: dto.lastVerifiedDate ? new Date(dto.lastVerifiedDate) : undefined,
+        country: dto.country,
+        organization: dto.organization,
+        applicationDeadline: dto.applicationDeadline ? new Date(dto.applicationDeadline) : undefined,
         authorId: userId,
-        categories: { create: categoryConnects },
-        tags: tagIds.length > 0 ? { create: tagIds.map((t) => ({ tagId: t.id })) } : undefined,
+        postCategories: { create: categoryConnects },
+        postTags: tagIds.length > 0 ? { create: tagIds.map((t) => ({ tagId: t.id })) } : undefined,
       },
       include: POST_INCLUDE,
     });
@@ -220,15 +223,18 @@ export class PostsService {
         seoTitle: dto.seoTitle,
         seoDescription: dto.seoDescription,
         canonicalUrl: dto.canonicalUrl,
-        additionalImages: dto.additionalImages ?? undefined,
-        attachments: dto.attachments ?? undefined,
+        additionalImages: dto.additionalImages ? (dto.additionalImages as Prisma.InputJsonValue) : undefined,
+        attachments: dto.attachments ? (dto.attachments as Prisma.InputJsonValue) : undefined,
         sourceName: dto.sourceName,
         sourceUrl: dto.sourceUrl,
         sourcePublicationDate: dto.sourcePublicationDate ? new Date(dto.sourcePublicationDate) : undefined,
         lastVerifiedDate: dto.lastVerifiedDate ? new Date(dto.lastVerifiedDate) : undefined,
+        country: dto.country,
+        organization: dto.organization,
+        applicationDeadline: dto.applicationDeadline ? new Date(dto.applicationDeadline) : undefined,
         ...(categoryConnects
           ? {
-              categories: {
+              postCategories: {
                 deleteMany: {},
                 create: categoryConnects,
               },
@@ -236,7 +242,7 @@ export class PostsService {
           : {}),
         ...(tagIds
           ? {
-              tags: {
+              postTags: {
                 deleteMany: {},
                 create: tagIds.map((t) => ({ tagId: t.id })),
               },
@@ -275,7 +281,7 @@ export class PostsService {
     await this.assertAuthorOwnsPost(postId, userId);
     const post = await this.prisma.post.findUnique({
       where: { id: postId },
-      include: { categories: true, tags: true },
+      include: { postCategories: true, postTags: true },
     });
     if (!post) throw new NotFoundException('Post not found');
     if (post.status !== PostStatus.DRAFT && post.status !== PostStatus.REJECTED) {
@@ -299,8 +305,8 @@ export class PostsService {
         contentType: post.contentType as ContentType,
         language: post.language,
         canonicalUrl: post.canonicalUrl,
-        additionalImages: post.additionalImages ?? undefined,
-        attachments: post.attachments ?? undefined,
+        additionalImages: post.additionalImages ? (post.additionalImages as Prisma.InputJsonValue) : undefined,
+        attachments: post.attachments ? (post.attachments as Prisma.InputJsonValue) : undefined,
         sourceName: post.sourceName,
         sourceUrl: post.sourceUrl,
         sourcePublicationDate: post.sourcePublicationDate ?? undefined,
@@ -308,8 +314,8 @@ export class PostsService {
         authorId: userId,
         status: PostRevisionStatus.PENDING_REVIEW,
         changeLog: dto.changeLog,
-        categoriesSnapshot: post.categories as unknown,
-        tagsSnapshot: post.tags as unknown,
+        categoriesSnapshot: post.postCategories as unknown as Prisma.InputJsonValue,
+        tagsSnapshot: post.postTags as unknown as Prisma.InputJsonValue,
       },
     });
 
@@ -373,7 +379,7 @@ export class PostsService {
       ...(query.isFeatured !== undefined ? { isFeatured: query.isFeatured } : {}),
       ...(query.search ? { title: { contains: query.search, mode: 'insensitive' as const } } : {}),
       ...(query.categoryId
-        ? { categories: { some: { categoryId: query.categoryId } } }
+        ? { postCategories: { some: { categoryId: query.categoryId } } }
         : {}),
       ...(query.dateFrom || query.dateTo
         ? {
@@ -463,17 +469,20 @@ export class PostsService {
         seoTitle: dto.seoTitle,
         seoDescription: dto.seoDescription,
         canonicalUrl: dto.canonicalUrl,
-        additionalImages: dto.additionalImages ?? undefined,
-        attachments: dto.attachments ?? undefined,
+        additionalImages: dto.additionalImages ? (dto.additionalImages as Prisma.InputJsonValue) : undefined,
+        attachments: dto.attachments ? (dto.attachments as Prisma.InputJsonValue) : undefined,
         sourceName: dto.sourceName,
         sourceUrl: dto.sourceUrl,
         sourcePublicationDate: dto.sourcePublicationDate ? new Date(dto.sourcePublicationDate) : undefined,
         lastVerifiedDate: dto.lastVerifiedDate ? new Date(dto.lastVerifiedDate) : undefined,
+        country: dto.country,
+        organization: dto.organization,
+        applicationDeadline: dto.applicationDeadline ? new Date(dto.applicationDeadline) : undefined,
         ...(categoryConnects
-          ? { categories: { deleteMany: {}, create: categoryConnects } }
+          ? { postCategories: { deleteMany: {}, create: categoryConnects } }
           : {}),
         ...(tagIds
-          ? { tags: { deleteMany: {}, create: tagIds.map((t) => ({ tagId: t.id })) } }
+          ? { postTags: { deleteMany: {}, create: tagIds.map((t) => ({ tagId: t.id })) } }
           : {}),
       },
       include: POST_INCLUDE,
@@ -658,7 +667,7 @@ export class PostsService {
     return updatedPost;
   }
 
-  async unpublishPost(postId: string, adminId: string) {
+  async unpublishPost(postId: string, _adminId: string) {
     const post = await this.prisma.post.findUnique({ where: { id: postId } });
     if (!post) throw new NotFoundException('Post not found');
     if (post.status !== PostStatus.PUBLISHED) {
@@ -736,7 +745,7 @@ export class PostsService {
       ...(query.language ? { language: query.language } : {}),
       ...(query.search ? { title: { contains: query.search, mode: 'insensitive' as const } } : {}),
       ...(query.categoryId
-        ? { categories: { some: { categoryId: query.categoryId } } }
+        ? { postCategories: { some: { categoryId: query.categoryId } } }
         : {}),
     };
 

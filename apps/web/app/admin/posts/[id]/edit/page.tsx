@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, Suspense } from 'react';
 import { useParams, useRouter } from 'next/navigation';
+import { fetchApi } from '@/lib/api';
 
 const STATUS_COLORS: Record<string, string> = {
   DRAFT: 'bg-gray-100 text-gray-700',
@@ -35,34 +36,36 @@ function EditPostContent() {
 
   useEffect(() => {
     void (async () => {
-      const [postRes, revRes] = await Promise.all([
-        fetch(`/api/admin/posts/${id}`),
-        fetch(`/api/admin/posts/${id}/revisions`),
-      ]);
-      if (postRes.ok) {
-        const p = await postRes.json();
+      try {
+        const [p, revs] = await Promise.all([
+          fetchApi<Record<string, unknown>>(`/api/v1/admin/posts/${id}`),
+          fetchApi<unknown[]>(`/api/v1/admin/posts/${id}/revisions`),
+        ]);
         setPost(p);
         setForm({
-          title: p.title ?? '',
-          slug: p.slug ?? '',
-          excerpt: p.excerpt ?? '',
-          content: p.content ?? '',
-          featuredImage: p.featuredImage ?? '',
-          contentType: p.contentType ?? 'JOB',
-          language: p.language ?? 'en',
-          categoryIds: (p.categories ?? []).map((pc: { category: { id: string } }) => pc.category.id).join(', '),
-          tags: (p.tags ?? []).map((pt: { tag: { name: string } }) => pt.tag.name).join(', '),
-          sourceName: p.sourceName ?? '',
-          sourceUrl: p.sourceUrl ?? '',
-          sourcePublicationDate: p.sourcePublicationDate ? p.sourcePublicationDate.substring(0, 10) : '',
-          seoTitle: p.seoTitle ?? '',
-          seoDescription: p.seoDescription ?? '',
-          canonicalUrl: p.canonicalUrl ?? '',
-          isFeatured: p.isFeatured ?? false,
+          title: (p.title as string) ?? '',
+          slug: (p.slug as string) ?? '',
+          excerpt: (p.excerpt as string) ?? '',
+          content: (p.content as string) ?? '',
+          featuredImage: (p.featuredImage as string) ?? '',
+          contentType: (p.contentType as string) ?? 'JOB',
+          language: (p.language as string) ?? 'en',
+          categoryIds: ((p.postCategories as { category: { id: string } }[]) ?? []).map((pc) => pc.category.id).join(', '),
+          tags: ((p.postTags as { tag: { name: string } }[]) ?? []).map((pt) => pt.tag.name).join(', '),
+          sourceName: (p.sourceName as string) ?? '',
+          sourceUrl: (p.sourceUrl as string) ?? '',
+          sourcePublicationDate: p.sourcePublicationDate ? String(p.sourcePublicationDate).substring(0, 10) : '',
+          seoTitle: (p.seoTitle as string) ?? '',
+          seoDescription: (p.seoDescription as string) ?? '',
+          canonicalUrl: (p.canonicalUrl as string) ?? '',
+          isFeatured: Boolean(p.isFeatured),
         });
+        setRevisions(revs ?? []);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to load post');
+      } finally {
+        setLoading(false);
       }
-      if (revRes.ok) setRevisions(await revRes.json());
-      setLoading(false);
     })();
   }, [id]);
 
@@ -81,15 +84,12 @@ function EditPostContent() {
         tags: form.tags.split(',').map((s) => s.trim()).filter(Boolean),
         sourcePublicationDate: form.sourcePublicationDate || undefined,
       };
-      const res = await fetch(`/api/admin/posts/${id}`, {
+      await fetchApi(`/api/v1/admin/posts/${id}`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      if (!res.ok) {
-        const err = await res.json();
-        setError(err.message ?? 'Save failed');
-      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Save failed');
     } finally {
       setSaving(false);
     }
@@ -97,13 +97,15 @@ function EditPostContent() {
 
   const action = useCallback(async (act: string, body?: unknown) => {
     setSaving(true);
-    await fetch(`/api/admin/posts/${id}/${act}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: body ? JSON.stringify(body) : undefined,
-    });
-    router.refresh();
-    setSaving(false);
+    try {
+      await fetchApi(`/api/v1/admin/posts/${id}/${act}`, {
+        method: 'POST',
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      router.refresh();
+    } finally {
+      setSaving(false);
+    }
   }, [id, router]);
 
   if (loading) return <div className="p-6 text-gray-400">Loading...</div>;

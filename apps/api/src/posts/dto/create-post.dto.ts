@@ -54,6 +54,18 @@ export class CreatePostDto {
 
   @IsOptional()
   @IsString()
+  country?: string;
+
+  @IsOptional()
+  @IsString()
+  organization?: string;
+
+  @IsOptional()
+  @IsDateString()
+  applicationDeadline?: string;
+
+  @IsOptional()
+  @IsString()
   seoTitle?: string;
 
   @IsOptional()

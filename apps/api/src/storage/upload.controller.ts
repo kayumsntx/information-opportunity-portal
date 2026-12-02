@@ -9,7 +9,8 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
-import { IStorageService, STORAGE_SERVICE, UploadedFile as IUploadedFile } from './storage.interface.js';
+import { STORAGE_SERVICE } from './storage.interface.js';
+import type { IStorageService, UploadedFile as IUploadedFile } from './storage.interface.js';
 
 const ALLOWED_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
 const IMAGE_MAX_SIZE = 10 * 1024 * 1024; // 10MB
@@ -25,7 +26,7 @@ export class UploadController {
   @Post()
   @UseInterceptors(FileInterceptor('file'))
   async uploadFile(
-    @UploadedFile() file: Express.Multer.File,
+    @UploadedFile() file: IUploadedFile | undefined,
   ) {
     if (!file) {
       throw new BadRequestException('No file provided');

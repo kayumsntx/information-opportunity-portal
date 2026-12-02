@@ -1,0 +1,161 @@
+import { Suspense } from 'react';
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import type { Metadata } from 'next';
+
+const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
+
+interface PublicPostDetail {
+  id: string;
+  title: string;
+  slug: string;
+  excerpt: string | null;
+  content: string;
+  featuredImage: string | null;
+  contentType: string;
+  language: string;
+  country: string | null;
+  organization: string | null;
+  sourceName: string | null;
+  sourceUrl: string | null;
+  applicationDeadline: string | null;
+  publishedAt: string | null;
+  seoTitle: string | null;
+  seoDescription: string | null;
+  author?: { username: string | null; email: string };
+  postCategories?: { category: { id: string; name: string; slug: string } }[];
+  postTags?: { tag: { id: string; name: string; slug: string } }[];
+}
+
+async function fetchPublicPost(slug: string): Promise<PublicPostDetail | null> {
+  try {
+    const res = await fetch(`${API_BASE_URL}/api/v1/public/posts/${encodeURIComponent(slug)}`, {
+      cache: 'no-store',
+    });
+    if (!res.ok) return null;
+    return res.json();
+  } catch {
+    return null;
+  }
+}
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ slug: string }>;
+}): Promise<Metadata> {
+  const { slug } = await params;
+  const post = await fetchPublicPost(slug);
+  if (!post) {
+    return { title: 'Post Not Found | Information & Opportunity Portal' };
+  }
+  return {
+    title: post.seoTitle || `${post.title} | Information & Opportunity Portal`,
+    description: post.seoDescription || post.excerpt || undefined,
+    alternates: { canonical: `/posts/${post.slug}` },
+  };
+}
+
+async function PostDetailContent({
+  params,
+}: {
+  params: Promise<{ slug: string }>;
+}) {
+  const { slug } = await params;
+  const post = await fetchPublicPost(slug);
+
+  if (!post) {
+    notFound();
+  }
+
+  return (
+    <article className="max-w-3xl mx-auto bg-white rounded-2xl border border-slate-200 p-6 md:p-8 shadow-sm">
+      <div className="mb-4 flex flex-wrap items-center gap-2 text-xs">
+        <Link href="/search" className="text-indigo-600 hover:underline font-medium">
+          ← Back to Search
+        </Link>
+        <span className="px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-semibold">
+          {post.contentType}
+        </span>
+        {post.country && (
+          <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-medium">
+            {post.country}
+          </span>
+        )}
+        <span className="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 uppercase">
+          {post.language}
+        </span>
+      </div>
+
+      <h1 className="text-2xl md:text-3xl font-bold text-slate-900 mb-3">{post.title}</h1>
+
+      <div className="flex flex-wrap gap-4 text-xs text-slate-500 mb-6 pb-4 border-b border-slate-100">
+        {post.organization && (
+          <span>
+            Organization: <strong>{post.organization}</strong>
+          </span>
+        )}
+        {post.publishedAt && (
+          <span>Published: {new Date(post.publishedAt).toLocaleDateString()}</span>
+        )}
+        {post.applicationDeadline && (
+          <span className="text-red-600 font-medium">
+            Deadline: {new Date(post.applicationDeadline).toLocaleDateString()}
+          </span>
+        )}
+      </div>
+
+      {post.featuredImage && (
+        <img
+          src={post.featuredImage}
+          alt={post.title}
+          className="w-full max-h-80 object-cover rounded-xl mb-6"
+        />
+      )}
+
+      {post.excerpt && (
+        <p className="text-base text-slate-600 bg-slate-50 p-4 rounded-xl mb-6 border border-slate-100">
+          {post.excerpt}
+        </p>
+      )}
+
+      <div className="prose prose-slate max-w-none whitespace-pre-wrap text-slate-800 leading-relaxed">
+        {post.content}
+      </div>
+
+      {post.postTags && post.postTags.length > 0 && (
+        <div className="mt-8 pt-4 border-t border-slate-100 flex flex-wrap gap-2">
+          {post.postTags.map((pt) => (
+            <Link
+              key={pt.tag.id}
+              href={`/search?q=${encodeURIComponent(pt.tag.name)}`}
+              className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 text-xs hover:bg-indigo-50 hover:text-indigo-700"
+            >
+              #{pt.tag.name}
+            </Link>
+          ))}
+        </div>
+      )}
+    </article>
+  );
+}
+
+export default function PublicPostDetailPage({
+  params,
+}: {
+  params: Promise<{ slug: string }>;
+}) {
+  return (
+    <div className="min-h-screen bg-slate-50 py-8 px-4">
+      <Suspense
+        fallback={
+          <div className="max-w-3xl mx-auto bg-white rounded-2xl border border-slate-200 p-8 text-slate-400 text-sm">
+            Loading post...
+          </div>
+        }
+      >
+        <PostDetailContent params={params} />
+      </Suspense>
+    </div>
+  );
+}

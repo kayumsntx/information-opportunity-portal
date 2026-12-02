@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
+import { fetchApi } from '@/lib/api';
 
 interface AuthorPost {
   id: string;
@@ -28,18 +29,18 @@ export default function AuthorPostsPage() {
 
   const fetchPosts = useCallback(async () => {
     setLoading(true);
-    const res = await fetch('/api/author/posts');
-    if (res.ok) {
-      const data = await res.json();
+    try {
+      const data = await fetchApi<{ data: AuthorPost[] }>('/api/v1/author/posts');
       setPosts(data.data ?? []);
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   }, []);
 
   useEffect(() => { void fetchPosts(); }, [fetchPosts]);
 
   const handleSubmit = async (id: string) => {
-    await fetch(`/api/author/posts/${id}/submit`, { method: 'POST' });
+    await fetchApi(`/api/v1/author/posts/${id}/submit`, { method: 'POST', body: JSON.stringify({}) });
     void fetchPosts();
   };
 
