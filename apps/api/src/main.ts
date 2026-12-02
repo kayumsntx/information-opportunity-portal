@@ -43,11 +43,12 @@ async function bootstrap() {
     }),
   );
 
-  // CORS Configuration
+  // CORS Configuration (supports comma-separated FRONTEND_URL origins)
   const frontendUrl = process.env.FRONTEND_URL;
-  const allowedOrigins = frontendUrl
-    ? [frontendUrl, 'http://localhost:3000']
-    : ['http://localhost:3000'];
+  const configuredOrigins = frontendUrl
+    ? frontendUrl.split(',').map((o) => o.trim()).filter(Boolean)
+    : [];
+  const allowedOrigins = Array.from(new Set([...configuredOrigins, 'http://localhost:3000']));
 
   app.enableCors({
     origin: allowedOrigins,

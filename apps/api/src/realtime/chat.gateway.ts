@@ -20,7 +20,12 @@ import { getJwtSecret } from '../auth/constants/jwt.config.js';
 @WebSocketGateway({
   cors: {
     origin: process.env.FRONTEND_URL
-      ? [process.env.FRONTEND_URL, 'http://localhost:3000']
+      ? Array.from(
+          new Set([
+            ...process.env.FRONTEND_URL.split(',').map((o) => o.trim()).filter(Boolean),
+            'http://localhost:3000',
+          ]),
+        )
       : ['http://localhost:3000'],
     credentials: true,
   },
