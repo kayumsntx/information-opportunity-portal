@@ -12,6 +12,11 @@ import {
   Globe,
   ChevronRight,
   PenTool,
+  LayoutDashboard,
+  Award,
+  Wallet,
+  Banknote,
+  CreditCard,
 } from 'lucide-react';
 
 interface AuthorLayoutProps {
@@ -28,8 +33,13 @@ function AuthorNavLinks({
   const pathname = usePathname();
 
   const navigation = [
+    { name: 'Dashboard', href: '/author/dashboard', icon: LayoutDashboard },
     { name: 'My Posts', href: '/author/posts', icon: FileText },
     { name: 'Create Post', href: '/author/posts/create', icon: PlusCircle },
+    { name: 'Points', href: '/author/points', icon: Award },
+    { name: 'Earnings', href: '/author/earnings', icon: Wallet },
+    { name: 'Withdrawals', href: '/author/withdrawals', icon: Banknote },
+    { name: 'Payment Methods', href: '/author/payment-methods', icon: CreditCard },
   ];
 
   if (isMobile) {

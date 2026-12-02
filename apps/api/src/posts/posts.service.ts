@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
+import { WalletService } from '../wallet/wallet.service.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import {
   PostStatus,
@@ -34,6 +35,7 @@ export class PostsService {
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly notifications?: NotificationsService,
+    @Optional() private readonly walletService?: WalletService,
   ) {}
 
   // ─── Slug helpers ───────────────────────────────────────────────────────────
@@ -722,20 +724,26 @@ export class PostsService {
       actionUrl: `/posts/${post.slug}`,
     });
 
+    await this.walletService?.awardPointsForPublishedPost(postId, adminId);
+
     return updatedPost;
   }
 
-  async unpublishPost(postId: string, _adminId: string) {
+  async unpublishPost(postId: string, adminId: string) {
     const post = await this.prisma.post.findUnique({ where: { id: postId } });
     if (!post) throw new NotFoundException('Post not found');
     if (post.status !== PostStatus.PUBLISHED) {
       throw new BadRequestException('Only PUBLISHED posts can be unpublished');
     }
 
-    return this.prisma.post.update({
+    const updated = await this.prisma.post.update({
       where: { id: postId },
       data: { status: PostStatus.APPROVED },
     });
+
+    await this.walletService?.reversePointsForPost(postId, adminId, 'Post unpublished');
+
+    return updated;
   }
 
   async archivePost(postId: string, adminId: string) {
@@ -757,6 +765,10 @@ export class PostsService {
         metadata: { status: PostStatus.ARCHIVED },
       },
     });
+
+    if (post.status === PostStatus.PUBLISHED) {
+      await this.walletService?.reversePointsForPost(postId, adminId, 'Post archived');
+    }
 
     return updatedPost;
   }

@@ -17,6 +17,7 @@ import {
   FileText,
   Clock,
   Flag,
+  Wallet,
 } from 'lucide-react';
 
 interface AdminLayoutProps {
@@ -38,6 +39,7 @@ function NavLinks({
     { name: 'Pending Reviews', href: '/admin/posts/pending', icon: Clock },
     { name: 'Categories', href: '/admin/categories', icon: FolderTree },
     { name: 'Authors', href: '/admin/authors', icon: Users },
+    { name: 'Points & Earnings', href: '/admin/wallet', icon: Wallet },
     { name: 'Chat Reports', href: '/admin/chat-reports', icon: Flag },
     { name: 'Group Reports', href: '/admin/group-reports', icon: Flag },
     { name: 'Roles & RBAC', href: '/admin/roles', icon: Shield },

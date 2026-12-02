@@ -15,6 +15,7 @@ import { NotificationsModule } from './notifications/notifications.module.js';
 import { ChatModule } from './chat/chat.module.js';
 import { GroupsModule } from './groups/groups.module.js';
 import { RealtimeModule } from './realtime/realtime.module.js';
+import { WalletModule } from './wallet/wallet.module.js';
 
 @Module({
   imports: [
@@ -36,6 +37,7 @@ import { RealtimeModule } from './realtime/realtime.module.js';
     ChatModule,
     GroupsModule,
     RealtimeModule,
+    WalletModule,
   ],
   controllers: [AppController],
   providers: [
