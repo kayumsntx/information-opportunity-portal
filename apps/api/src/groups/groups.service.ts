@@ -244,7 +244,7 @@ export class GroupsService {
       throw new BadRequestException('New owner must be an active group member');
     }
 
-    return this.prisma.$transaction(async (tx) => {
+    const transferred = await this.prisma.$transaction(async (tx) => {
       await tx.groupMember.update({
         where: { groupId_userId: { groupId, userId: currentOwnerId } },
         data: { role: GroupMemberRole.MEMBER },
@@ -267,6 +267,19 @@ export class GroupsService {
       });
       return updatedGroup;
     });
+
+    await this.notifications.create({
+      userId: newOwnerId,
+      actorId: currentOwnerId,
+      type: NotificationType.GROUP_OWNERSHIP_TRANSFERRED,
+      title: 'Group Ownership Transferred',
+      body: `You are now the owner of "${transferred.name}".`,
+      entityType: 'ChatGroup',
+      entityId: groupId,
+      actionUrl: `/community/groups/${groupId}`,
+    });
+
+    return transferred;
   }
 
   // ─── Membership (Join / Leave / Members) ────────────────────────────────────
@@ -586,6 +599,17 @@ export class GroupsService {
       },
     });
 
+    await this.notifications.create({
+      userId: targetUserId,
+      actorId: ownerId,
+      type: NotificationType.MODERATOR_REMOVED,
+      title: 'Moderator Role Removed',
+      body: 'Your moderator role in a community group has been removed.',
+      entityType: 'ChatGroup',
+      entityId: groupId,
+      actionUrl: `/community/groups/${groupId}`,
+    });
+
     return updated;
   }
 
@@ -611,6 +635,17 @@ export class GroupsService {
         reason: dto.reason,
         metadata: { durationMinutes: dto.durationMinutes, mutedUntil: mutedUntil.toISOString() },
       },
+    });
+
+    await this.notifications.create({
+      userId: dto.userId,
+      actorId,
+      type: NotificationType.MODERATION_ACTION,
+      title: 'Muted in Group',
+      body: `You have been muted for ${dto.durationMinutes} minutes.${dto.reason ? ` Reason: ${dto.reason}` : ''}`,
+      entityType: 'ChatGroup',
+      entityId: groupId,
+      actionUrl: `/community/groups/${groupId}`,
     });
 
     return updated;
@@ -898,6 +933,17 @@ export class GroupsService {
           targetMessageId: msg.id,
           action: 'MESSAGE_REMOVED',
         },
+      });
+
+      await this.notifications.create({
+        userId: msg.senderId,
+        actorId,
+        type: NotificationType.CONTENT_REMOVED,
+        title: 'Group Message Removed',
+        body: 'One of your group messages was removed by a moderator.',
+        entityType: 'GroupMessage',
+        entityId: msg.id,
+        actionUrl: `/community/groups/${msg.groupId}`,
       });
     }
 

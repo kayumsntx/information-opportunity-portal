@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import GlobalSearchBar from '@/components/GlobalSearchBar';
+import NotificationBell from '@/components/NotificationBell';
 
 export default function Home() {
   return (
@@ -9,8 +10,11 @@ export default function Home() {
           <span className="font-bold text-lg text-indigo-600">Information &amp; Opportunity Portal</span>
           <nav className="flex items-center gap-4 text-sm font-medium text-slate-600">
             <Link href="/search" className="hover:text-indigo-600">Search</Link>
+            <Link href="/community" className="hover:text-indigo-600">Community</Link>
+            <Link href="/chat" className="hover:text-indigo-600">Chat</Link>
             <Link href="/admin" className="hover:text-indigo-600">Admin</Link>
             <Link href="/author/posts" className="hover:text-indigo-600">Author Studio</Link>
+            <NotificationBell />
           </nav>
         </div>
       </header>

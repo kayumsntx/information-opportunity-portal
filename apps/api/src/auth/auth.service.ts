@@ -1,10 +1,13 @@
 import {
   ConflictException,
   ForbiddenException,
+  HttpException,
+  HttpStatus,
   Injectable,
   Logger,
   UnauthorizedException,
 } from '@nestjs/common';
+import { getJwtSecret } from './constants/jwt.config.js';
 import { JwtService } from '@nestjs/jwt';
 import * as argon2 from 'argon2';
 import * as crypto from 'node:crypto';
@@ -26,11 +29,43 @@ export interface RequestMetadata {
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
+  private readonly failedLoginAttempts = new Map<
+    string,
+    { count: number; lockedUntil: number | null }
+  >();
+  private static readonly MAX_FAILED_LOGIN_ATTEMPTS = 5;
+  private static readonly LOGIN_LOCKOUT_MS = 15 * 60 * 1000;
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
   ) {}
+
+  private checkLoginLockout(key: string) {
+    const record = this.failedLoginAttempts.get(key);
+    if (!record?.lockedUntil) return;
+    if (Date.now() < record.lockedUntil) {
+      throw new HttpException(
+        'Too many failed login attempts. Please try again later.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    this.failedLoginAttempts.delete(key);
+  }
+
+  private recordFailedLogin(key: string) {
+    const current = this.failedLoginAttempts.get(key) ?? { count: 0, lockedUntil: null };
+    const nextCount = current.count + 1;
+    const lockedUntil =
+      nextCount >= AuthService.MAX_FAILED_LOGIN_ATTEMPTS
+        ? Date.now() + AuthService.LOGIN_LOCKOUT_MS
+        : null;
+    this.failedLoginAttempts.set(key, { count: nextCount, lockedUntil });
+  }
+
+  private clearFailedLogin(key: string) {
+    this.failedLoginAttempts.delete(key);
+  }
 
   /**
    * Hashes a password using Argon2id.
@@ -157,6 +192,7 @@ export class AuthService {
     metadata: RequestMetadata = {},
   ): Promise<AuthResponseDto> {
     const email = dto.email.toLowerCase().trim();
+    this.checkLoginLockout(email);
 
     // 1. Fetch user by email
     const user = await this.prisma.user.findUnique({
@@ -173,6 +209,7 @@ export class AuthService {
 
     // 2. Generic error prevents user enumeration
     if (!user) {
+      this.recordFailedLogin(email);
       throw new UnauthorizedException('Invalid email or password');
     }
 
@@ -182,8 +219,11 @@ export class AuthService {
       dto.password,
     );
     if (!isPasswordValid) {
+      this.recordFailedLogin(email);
       throw new UnauthorizedException('Invalid email or password');
     }
+
+    this.clearFailedLogin(email);
 
     // 4. Check account status
     if (user.status === 'SUSPENDED') {
@@ -405,8 +445,7 @@ export class AuthService {
       roles,
     };
 
-    const secret =
-      process.env.JWT_SECRET || 'information_portal_jwt_secret_key';
+    const secret = getJwtSecret();
     const expiresIn = process.env.JWT_ACCESS_EXPIRES_IN || '15m';
 
     return this.jwtService.signAsync(payload, {

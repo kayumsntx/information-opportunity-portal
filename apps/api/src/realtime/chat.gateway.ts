@@ -7,13 +7,15 @@ import {
   ConnectedSocket,
   MessageBody,
 } from '@nestjs/websockets';
-import { Logger } from '@nestjs/common';
+import { Logger, OnModuleInit } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import type { Server, Socket } from 'socket.io';
 import { PrismaService } from '../database/prisma.service.js';
 import { ChatService } from '../chat/chat.service.js';
 import { GroupsService } from '../groups/groups.service.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import { AccountStatus } from '../generated/prisma/enums.js';
+import { getJwtSecret } from '../auth/constants/jwt.config.js';
 
 @WebSocketGateway({
   cors: {
@@ -24,7 +26,7 @@ import { AccountStatus } from '../generated/prisma/enums.js';
   },
   namespace: '/realtime',
 })
-export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
+export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect, OnModuleInit {
   @WebSocketServer()
   server!: Server;
 
@@ -37,7 +39,16 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
     private readonly prisma: PrismaService,
     private readonly chatService: ChatService,
     private readonly groupsService: GroupsService,
+    private readonly notificationsService?: NotificationsService,
   ) {}
+
+  onModuleInit() {
+    this.notificationsService?.registerRealtimeEmitter({
+      emitToUser: (userId: string, event: string, payload: unknown) => {
+        this.server?.to(`user:${userId}`).emit(event, payload);
+      },
+    });
+  }
 
   // ─── Authentication & Presence ──────────────────────────────────────────────
 
@@ -79,7 +90,7 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
         return;
       }
 
-      const secret = process.env.JWT_SECRET || 'information_portal_jwt_secret_key';
+      const secret = getJwtSecret();
       const payload = await this.jwtService.verifyAsync<{ sub: string }>(token, { secret });
       if (!payload?.sub) {
         client.disconnect(true);
@@ -116,6 +127,11 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
       client.emit('presence:update', {
         onlineUserIds: Array.from(this.onlineUsers.keys()),
       });
+
+      if (this.notificationsService) {
+        const { unreadCount } = await this.notificationsService.getUnreadCount(user.id);
+        client.emit('notification:unread-count', { unreadCount });
+      }
     } catch {
       this.logger.warn(`Rejected unauthenticated socket connection: ${client.id}`);
       client.disconnect(true);

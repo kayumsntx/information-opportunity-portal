@@ -1,16 +1,19 @@
 import {
   Injectable,
+  Optional,
   ForbiddenException,
   NotFoundException,
   BadRequestException,
 } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import {
   PostStatus,
   PostRevisionStatus,
   ApprovalAction,
   ContentType,
+  NotificationType,
 } from '../generated/prisma/enums.js';
 import { CreatePostDto } from './dto/create-post.dto.js';
 import { UpdatePostDto } from './dto/update-post.dto.js';
@@ -28,7 +31,10 @@ const POST_INCLUDE = {
 
 @Injectable()
 export class PostsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly notifications?: NotificationsService,
+  ) {}
 
   // ─── Slug helpers ───────────────────────────────────────────────────────────
 
@@ -344,6 +350,19 @@ export class PostsService {
       },
     });
 
+    await this.notifications?.notifyAdmins({
+      actorId: userId,
+      type:
+        revisionCount > 0
+          ? NotificationType.POST_REVISION_SUBMITTED
+          : NotificationType.POST_SUBMITTED,
+      title: revisionCount > 0 ? 'Post Revision Submitted' : 'New Post Submitted for Approval',
+      body: `"${post.title}" has been submitted for editorial review.`,
+      entityType: 'Post',
+      entityId: postId,
+      actionUrl: `/admin/posts/${postId}/edit`,
+    });
+
     return updatedPost;
   }
 
@@ -557,6 +576,20 @@ export class PostsService {
       },
     });
 
+    await this.notifications?.create({
+      userId: post.authorId,
+      actorId: adminId,
+      type:
+        latestRevision && latestRevision.revisionNumber > 1
+          ? NotificationType.POST_REVISION_APPROVED
+          : NotificationType.POST_APPROVED,
+      title: 'Post Approved',
+      body: `Your post "${post.title}" has been approved.`,
+      entityType: 'Post',
+      entityId: postId,
+      actionUrl: `/author/posts/${postId}/edit`,
+    });
+
     return updatedPost;
   }
 
@@ -601,6 +634,20 @@ export class PostsService {
         description: 'Post rejected',
         metadata: { status: PostStatus.REJECTED, rejectionReason: dto.rejectionReason },
       },
+    });
+
+    await this.notifications?.create({
+      userId: post.authorId,
+      actorId: adminId,
+      type:
+        latestRevision && latestRevision.revisionNumber > 1
+          ? NotificationType.POST_REVISION_REJECTED
+          : NotificationType.POST_REJECTED,
+      title: 'Post Rejected',
+      body: `Your post "${post.title}" was rejected: ${dto.rejectionReason}`,
+      entityType: 'Post',
+      entityId: postId,
+      actionUrl: `/author/posts/${postId}/edit`,
     });
 
     return updatedPost;
@@ -662,6 +709,17 @@ export class PostsService {
         description: 'Post published',
         metadata: { status: PostStatus.PUBLISHED },
       },
+    });
+
+    await this.notifications?.create({
+      userId: post.authorId,
+      actorId: adminId,
+      type: NotificationType.POST_PUBLISHED,
+      title: 'Post Published',
+      body: `Your post "${post.title}" is now live!`,
+      entityType: 'Post',
+      entityId: postId,
+      actionUrl: `/posts/${post.slug}`,
     });
 
     return updatedPost;

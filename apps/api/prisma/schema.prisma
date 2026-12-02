@@ -122,16 +122,39 @@ enum ReportStatus {
 }
 
 enum NotificationType {
+  // CMS Notifications
+  POST_SUBMITTED
+  POST_APPROVED
+  POST_REJECTED
+  POST_PUBLISHED
+  POST_REVISION_SUBMITTED
+  POST_REVISION_APPROVED
+  POST_REVISION_REJECTED
+  // Author Notifications
+  AUTHOR_APPLICATION_SUBMITTED
+  AUTHOR_APPLICATION_APPROVED
+  AUTHOR_APPLICATION_REJECTED
+  AUTHOR_SUSPENDED
+  AUTHOR_REACTIVATED
+  // Private Chat Notifications
   PRIVATE_MESSAGE
+  UNREAD_MESSAGE
+  // Group Notifications
   GROUP_MESSAGE
   GROUP_INVITATION
   JOIN_REQUEST
   JOIN_REQUEST_APPROVED
   JOIN_REQUEST_REJECTED
+  MEMBER_ADDED
   MEMBER_REMOVED
   MEMBER_BANNED
   MODERATOR_ASSIGNED
+  MODERATOR_REMOVED
+  GROUP_OWNERSHIP_TRANSFERRED
+  // Moderation Notifications
   MODERATION_ACTION
+  WARNING_RECEIVED
+  CONTENT_REMOVED
 }
 
 // ============================================================================
@@ -183,6 +206,8 @@ model User {
   receivedUserReports     ChatReport[]         @relation("ChatReportTargetUser")
   reviewedChatReports     ChatReport[]         @relation("ChatReportReviewer")
   notifications           Notification[]       @relation("UserNotifications")
+  triggeredNotifications  Notification[]       @relation("UserTriggeredNotifications")
+  notificationPreferences NotificationPreference[]
 
   @@index([status])
   @@index([createdAt])
@@ -886,18 +911,41 @@ model ChatReport {
 }
 
 model Notification {
-  id        String           @id @default(uuid())
-  userId    String           @map("user_id")
-  type      NotificationType
-  title     String
-  body      String           @db.Text
-  data      Json?
-  isRead    Boolean          @default(false) @map("is_read")
-  readAt    DateTime?        @map("read_at")
-  createdAt DateTime         @default(now()) @map("created_at")
+  id         String           @id @default(uuid())
+  userId     String           @map("user_id")
+  actorId    String?          @map("actor_id")
+  type       NotificationType
+  title      String
+  body       String           @db.Text
+  entityType String?          @map("entity_type")
+  entityId   String?          @map("entity_id")
+  actionUrl  String?          @map("action_url")
+  data       Json?
+  isRead     Boolean          @default(false) @map("is_read")
+  readAt     DateTime?        @map("read_at")
+  createdAt  DateTime         @default(now()) @map("created_at")
+  updatedAt  DateTime         @updatedAt @map("updated_at")
 
-  user User @relation("UserNotifications", fields: [userId], references: [id], onDelete: Cascade)
+  user  User  @relation("UserNotifications", fields: [userId], references: [id], onDelete: Cascade)
+  actor User? @relation("UserTriggeredNotifications", fields: [actorId], references: [id], onDelete: SetNull)
 
   @@index([userId, isRead, createdAt])
+  @@index([userId, type])
   @@map("notifications")
+}
+
+model NotificationPreference {
+  id               String           @id @default(uuid())
+  userId           String           @map("user_id")
+  notificationType NotificationType @map("notification_type")
+  inAppEnabled     Boolean          @default(true) @map("in_app_enabled")
+  emailEnabled     Boolean          @default(false) @map("email_enabled")
+  createdAt        DateTime         @default(now()) @map("created_at")
+  updatedAt        DateTime         @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, notificationType])
+  @@index([userId])
+  @@map("notification_preferences")
 }

@@ -3,10 +3,12 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import { SystemRole } from '../auth/constants/rbac.constants.js';
-import { AuthorStatus, AuthorType } from '../generated/prisma/enums.js';
+import { AuthorStatus, AuthorType, NotificationType } from '../generated/prisma/enums.js';
 import { CreateAuthorDto } from './dto/create-author.dto.js';
 import { UpdateAuthorDto } from './dto/update-author.dto.js';
 import { UpdateOwnProfileDto } from './dto/update-own-profile.dto.js';
@@ -19,7 +21,10 @@ import {
 
 @Injectable()
 export class AuthorsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly notifications?: NotificationsService,
+  ) {}
 
   /**
    * Helper: Map author database entity to response DTO.
@@ -332,6 +337,43 @@ export class AuthorsService {
       description: `Author '${updated.displayName}' status changed from '${author.status}' to '${status}'`,
       metadata: { previousStatus: author.status, newStatus: status },
     });
+
+    if (this.notifications) {
+      let notifType: NotificationType | null = null;
+      let notifTitle = 'Author Status Updated';
+      let notifBody = `Your author profile status has been updated to ${status}.`;
+
+      if (status === AuthorStatus.SUSPENDED) {
+        notifType = NotificationType.AUTHOR_SUSPENDED;
+        notifTitle = 'Author Account Suspended';
+        notifBody = 'Your author privileges have been suspended.';
+      } else if (status === AuthorStatus.ACTIVE && author.status === AuthorStatus.SUSPENDED) {
+        notifType = NotificationType.AUTHOR_REACTIVATED;
+        notifTitle = 'Author Account Reactivated';
+        notifBody = 'Your author privileges have been reactivated.';
+      } else if (status === AuthorStatus.ACTIVE && author.status === AuthorStatus.PENDING_REVIEW) {
+        notifType = NotificationType.AUTHOR_APPLICATION_APPROVED;
+        notifTitle = 'Author Application Approved';
+        notifBody = 'Congratulations! Your author application has been approved.';
+      } else if (status === AuthorStatus.INACTIVE && author.status === AuthorStatus.PENDING_REVIEW) {
+        notifType = NotificationType.AUTHOR_APPLICATION_REJECTED;
+        notifTitle = 'Author Application Rejected';
+        notifBody = 'Your author application was not approved at this time.';
+      }
+
+      if (notifType) {
+        await this.notifications.create({
+          userId: author.userId,
+          actorId: adminId,
+          type: notifType,
+          title: notifTitle,
+          body: notifBody,
+          entityType: 'AuthorProfile',
+          entityId: id,
+          actionUrl: '/author/posts',
+        });
+      }
+    }
 
     return this.findById(id);
   }

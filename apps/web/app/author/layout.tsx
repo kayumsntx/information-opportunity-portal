@@ -3,6 +3,7 @@
 import React, { useState, Suspense } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import NotificationBell from '@/components/NotificationBell';
 import {
   FileText,
   PlusCircle,
@@ -122,6 +123,9 @@ export default function AuthorLayout({ children }: AuthorLayoutProps) {
           <div>
             <h1 className="font-bold text-base text-slate-800 leading-tight">Author Studio</h1>
             <p className="text-xs text-slate-500">Information & Opportunity</p>
+          </div>
+          <div className="ml-auto">
+            <NotificationBell />
           </div>
         </div>
 

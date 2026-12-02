@@ -3,6 +3,7 @@
 import React, { useState, Suspense } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import NotificationBell from '@/components/NotificationBell';
 import {
   FolderTree,
   Users,
@@ -15,6 +16,7 @@ import {
   ChevronRight,
   FileText,
   Clock,
+  Flag,
 } from 'lucide-react';
 
 interface AdminLayoutProps {
@@ -36,6 +38,8 @@ function NavLinks({
     { name: 'Pending Reviews', href: '/admin/posts/pending', icon: Clock },
     { name: 'Categories', href: '/admin/categories', icon: FolderTree },
     { name: 'Authors', href: '/admin/authors', icon: Users },
+    { name: 'Chat Reports', href: '/admin/chat-reports', icon: Flag },
+    { name: 'Group Reports', href: '/admin/group-reports', icon: Flag },
     { name: 'Roles & RBAC', href: '/admin/roles', icon: Shield },
     { name: 'Settings', href: '/admin/settings', icon: Settings },
   ];
@@ -104,13 +108,16 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
           <Globe className="w-6 h-6 text-indigo-600" />
           <span className="font-bold text-lg text-slate-800">Admin Portal</span>
         </div>
-        <button
+        <div className="flex items-center space-x-1">
+          <NotificationBell />
+          <button
           onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
           className="p-2 rounded-lg text-slate-600 hover:bg-slate-100"
           aria-label="Toggle Menu"
         >
           {isMobileMenuOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
         </button>
+        </div>
       </header>
 
       {/* Mobile Navigation Drawer */}
@@ -131,6 +138,9 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
           <div>
             <h1 className="font-bold text-base text-slate-800 leading-tight">Admin Portal</h1>
             <p className="text-xs text-slate-500">Information & Opportunity</p>
+          </div>
+          <div className="ml-auto">
+            <NotificationBell />
           </div>
         </div>
 

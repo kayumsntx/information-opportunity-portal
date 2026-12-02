@@ -60,7 +60,7 @@ describe('UploadController', () => {
       encoding: '7bit',
       mimetype: 'image/png',
       size: 1024,
-      buffer: Buffer.from('pngdata'),
+      buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     };
 
     const result = await controller.uploadFile(validImage);
@@ -82,11 +82,24 @@ describe('UploadController', () => {
       encoding: '7bit',
       mimetype: 'application/pdf',
       size: 5 * 1024 * 1024,
-      buffer: Buffer.from('pdfdata'),
+      buffer: Buffer.from('%PDF-1.4\n...'),
     };
 
     const result = await controller.uploadFile(validPdf);
     expect(mockStorage.uploadFile).toHaveBeenCalledWith(expect.any(Object), 'documents');
     expect(result.url).toBe('/uploads/documents/doc-uuid.pdf');
+  });
+
+  it('should reject spoofed PNG with executable MZ magic bytes', async () => {
+    const spoofedPng: UploadedFile = {
+      fieldname: 'file',
+      originalname: 'malware.png',
+      encoding: '7bit',
+      mimetype: 'image/png',
+      size: 1024,
+      buffer: Buffer.from([0x4d, 0x5a, 0x90, 0x00]),
+    };
+
+    await expect(controller.uploadFile(spoofedPng)).rejects.toThrow(BadRequestException);
   });
 });
