@@ -4,6 +4,7 @@ import React, { useState, Suspense } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import NotificationBell from '@/components/NotificationBell';
+import Breadcrumbs from '@/components/seo/Breadcrumbs';
 import {
   FolderTree,
   Users,
@@ -19,6 +20,7 @@ import {
   Flag,
   Wallet,
   Megaphone,
+  ExternalLink,
 } from 'lucide-react';
 
 interface AdminLayoutProps {
@@ -126,10 +128,20 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
 
       {/* Mobile Navigation Drawer */}
       {isMobileMenuOpen && (
-        <div className="md:hidden bg-white border-b border-slate-200 px-4 py-3">
+        <div className="md:hidden bg-white border-b border-slate-200 px-4 py-3 space-y-3">
           <Suspense fallback={<div className="h-40 bg-slate-100 animate-pulse rounded-lg" />}>
             <NavLinks isMobile onItemClick={() => setIsMobileMenuOpen(false)} />
           </Suspense>
+          <div className="pt-2 border-t border-slate-100">
+            <Link
+              href="/"
+              onClick={() => setIsMobileMenuOpen(false)}
+              className="flex items-center justify-between px-3 py-2.5 rounded-lg text-sm font-medium text-indigo-600 bg-indigo-50/60 hover:bg-indigo-50 transition-colors"
+            >
+              <span>Visit Website</span>
+              <ExternalLink className="w-4 h-4" />
+            </Link>
+          </div>
         </div>
       )}
 
@@ -152,7 +164,14 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
           <NavLinks />
         </Suspense>
 
-        <div className="pt-4 mt-auto border-t border-slate-100">
+        <div className="pt-4 mt-auto border-t border-slate-100 space-y-3">
+          <Link
+            href="/"
+            className="flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium text-indigo-600 bg-indigo-50/60 hover:bg-indigo-50 transition-colors"
+          >
+            <span>Visit Website</span>
+            <ExternalLink className="w-4 h-4" />
+          </Link>
           <div className="flex items-center space-x-3 px-3 py-2 bg-slate-50 rounded-xl">
             <div className="w-8 h-8 rounded-full bg-slate-200 flex items-center justify-center font-bold text-xs text-slate-600">
               SA
@@ -167,7 +186,10 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
 
       {/* Main Content Area */}
       <main className="flex-1 min-w-0 p-4 md:p-8 overflow-y-auto">
-        <div className="max-w-7xl mx-auto">{children}</div>
+        <div className="max-w-7xl mx-auto">
+          <Breadcrumbs items={[{ label: 'Home', href: '/' }, { label: 'Admin', href: '/admin' }]} />
+          {children}
+        </div>
       </main>
     </div>
   );

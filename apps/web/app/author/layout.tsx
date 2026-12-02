@@ -4,6 +4,7 @@ import React, { useState, Suspense } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import NotificationBell from '@/components/NotificationBell';
+import Breadcrumbs from '@/components/seo/Breadcrumbs';
 import {
   FileText,
   PlusCircle,
@@ -17,6 +18,7 @@ import {
   Wallet,
   Banknote,
   CreditCard,
+  ExternalLink,
 } from 'lucide-react';
 
 interface AuthorLayoutProps {
@@ -117,10 +119,20 @@ export default function AuthorLayout({ children }: AuthorLayoutProps) {
 
       {/* Mobile Navigation Drawer */}
       {isMobileMenuOpen && (
-        <div className="md:hidden bg-white border-b border-slate-200 px-4 py-3">
+        <div className="md:hidden bg-white border-b border-slate-200 px-4 py-3 space-y-3">
           <Suspense fallback={<div className="h-24 bg-slate-100 animate-pulse rounded-lg" />}>
             <AuthorNavLinks isMobile onItemClick={() => setIsMobileMenuOpen(false)} />
           </Suspense>
+          <div className="pt-2 border-t border-slate-100">
+            <Link
+              href="/"
+              onClick={() => setIsMobileMenuOpen(false)}
+              className="flex items-center justify-between px-3 py-2.5 rounded-lg text-sm font-medium text-emerald-700 bg-emerald-50/70 hover:bg-emerald-50 transition-colors"
+            >
+              <span>Visit Website</span>
+              <ExternalLink className="w-4 h-4" />
+            </Link>
+          </div>
         </div>
       )}
 
@@ -143,7 +155,14 @@ export default function AuthorLayout({ children }: AuthorLayoutProps) {
           <AuthorNavLinks />
         </Suspense>
 
-        <div className="pt-4 mt-auto border-t border-slate-100">
+        <div className="pt-4 mt-auto border-t border-slate-100 space-y-3">
+          <Link
+            href="/"
+            className="flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium text-emerald-700 bg-emerald-50/70 hover:bg-emerald-50 transition-colors"
+          >
+            <span>Visit Website</span>
+            <ExternalLink className="w-4 h-4" />
+          </Link>
           <div className="flex items-center space-x-3 px-3 py-2 bg-slate-50 rounded-xl">
             <div className="w-8 h-8 rounded-full bg-emerald-100 flex items-center justify-center font-bold text-xs text-emerald-700">
               CA
@@ -157,7 +176,12 @@ export default function AuthorLayout({ children }: AuthorLayoutProps) {
       </aside>
 
       {/* Main Content Area */}
-      <main className="flex-1 overflow-y-auto">{children}</main>
+      <main className="flex-1 overflow-y-auto">
+        <div className="px-4 md:px-8 pt-4 max-w-7xl mx-auto">
+          <Breadcrumbs items={[{ label: 'Home', href: '/' }, { label: 'Author Studio', href: '/author/dashboard' }]} />
+        </div>
+        {children}
+      </main>
     </div>
   );
 }

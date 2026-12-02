@@ -2,6 +2,7 @@ import { Suspense } from 'react';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
+import GlobalHeader from '@/components/GlobalHeader';
 import AdSlot from '@/components/ads/AdSlot';
 import Breadcrumbs from '@/components/seo/Breadcrumbs';
 import {
@@ -257,17 +258,20 @@ export default function PublicPostDetailPage({
   params: Promise<{ slug: string }>;
 }) {
   return (
-    <div className="min-h-screen bg-slate-50 py-8 px-4">
-      <Suspense
-        fallback={
-          <div className="max-w-3xl mx-auto bg-white rounded-2xl border border-slate-200 p-8 text-slate-400 text-sm">
-            Loading post...
-          </div>
-        }
-      >
-        <PostDetailContent params={params} />
-      </Suspense>
-      <AdSlot placementKey="ARTICLE_BOTTOM" />
+    <div className="min-h-screen bg-slate-50 flex flex-col">
+      <GlobalHeader />
+      <div className="py-8 px-4 flex-1">
+        <Suspense
+          fallback={
+            <div className="max-w-3xl mx-auto bg-white rounded-2xl border border-slate-200 p-8 text-slate-400 text-sm">
+              Loading post...
+            </div>
+          }
+        >
+          <PostDetailContent params={params} />
+        </Suspense>
+        <AdSlot placementKey="ARTICLE_BOTTOM" />
+      </div>
     </div>
   );
 }

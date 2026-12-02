@@ -17,7 +17,9 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { fetchApi } from '@/lib/api';
+import GlobalHeader from '@/components/GlobalHeader';
 import GlobalSearchBar from '@/components/GlobalSearchBar';
+import Breadcrumbs from '@/components/seo/Breadcrumbs';
 
 interface SearchCategory {
   id: string;
@@ -461,12 +463,11 @@ export default function SearchClient() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
-      {/* Header + Global Search */}
-      <header className="bg-white border-b border-slate-200 sticky top-0 z-30">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 flex flex-col md:flex-row md:items-center gap-4">
-          <Link href="/" className="font-bold text-lg text-indigo-600 shrink-0">
-            Opportunity Portal
-          </Link>
+      <GlobalHeader />
+
+      {/* Search Bar Strip */}
+      <div className="bg-white border-b border-slate-200">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-col md:flex-row md:items-center gap-3">
           <div className="flex-1 max-w-2xl">
             <GlobalSearchBar
               key={q}
@@ -483,9 +484,17 @@ export default function SearchClient() {
             <span>Filters</span>
           </button>
         </div>
-      </header>
+      </div>
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6">
+        <Breadcrumbs
+          items={[
+            { label: 'Home', href: '/' },
+            { label: 'Search', href: '/search' },
+            ...(contentType ? [{ label: contentType }] : []),
+            ...(category ? [{ label: category }] : []),
+          ]}
+        />
         {/* Mobile Collapsible Filters */}
         {mobileFiltersOpen && (
           <div className="md:hidden bg-white border border-slate-200 rounded-2xl p-4 mb-6">

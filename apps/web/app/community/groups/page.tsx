@@ -4,6 +4,8 @@ import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { Users, Lock, Globe, Plus, Search, Loader2 } from 'lucide-react';
 import { fetchApi } from '@/lib/api';
+import GlobalHeader from '@/components/GlobalHeader';
+import Breadcrumbs from '@/components/seo/Breadcrumbs';
 
 interface GroupItem {
   id: string;
@@ -47,28 +49,29 @@ export default function CommunityGroupsPage() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
-      <header className="bg-white border-b border-slate-200 px-6 py-4">
-        <div className="max-w-5xl mx-auto flex items-center justify-between gap-4">
+      <GlobalHeader />
+
+      <main className="max-w-5xl mx-auto p-6 space-y-6">
+        <Breadcrumbs
+          items={[
+            { label: 'Home', href: '/' },
+            { label: 'Community', href: '/community' },
+            { label: 'Groups' },
+          ]}
+        />
+        <div className="flex items-center justify-between gap-4">
           <div className="flex items-center gap-2.5">
             <Users className="w-6 h-6 text-indigo-600" />
             <h1 className="text-xl font-bold">Community Groups</h1>
           </div>
-          <div className="flex items-center gap-3">
-            <Link
-              href="/community/groups/create"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-indigo-600 text-white text-sm font-medium rounded-xl hover:bg-indigo-700"
-            >
-              <Plus className="w-4 h-4" />
-              Create Group
-            </Link>
-            <Link href="/community" className="text-sm text-slate-500 hover:text-slate-800">
-              Back
-            </Link>
-          </div>
+          <Link
+            href="/community/groups/create"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-indigo-600 text-white text-sm font-medium rounded-xl hover:bg-indigo-700"
+          >
+            <Plus className="w-4 h-4" />
+            Create Group
+          </Link>
         </div>
-      </header>
-
-      <main className="max-w-5xl mx-auto p-6 space-y-6">
         <div className="relative">
           <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
           <input

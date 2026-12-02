@@ -1,6 +1,6 @@
 import Link from 'next/link';
+import GlobalHeader from '@/components/GlobalHeader';
 import GlobalSearchBar from '@/components/GlobalSearchBar';
-import NotificationBell from '@/components/NotificationBell';
 import AdSlot from '@/components/ads/AdSlot';
 import AdConsentBanner from '@/components/ads/AdConsentBanner';
 import {
@@ -14,19 +14,7 @@ const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000';
 export default function Home() {
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
-      <header className="bg-white border-b border-slate-200 px-6 py-4">
-        <div className="max-w-6xl mx-auto flex items-center justify-between">
-          <span className="font-bold text-lg text-indigo-600">Information &amp; Opportunity Portal</span>
-          <nav className="flex items-center gap-4 text-sm font-medium text-slate-600">
-            <Link href="/search" className="hover:text-indigo-600">Search</Link>
-            <Link href="/community" className="hover:text-indigo-600">Community</Link>
-            <Link href="/chat" className="hover:text-indigo-600">Chat</Link>
-            <Link href="/admin" className="hover:text-indigo-600">Admin</Link>
-            <Link href="/author/posts" className="hover:text-indigo-600">Author Studio</Link>
-            <NotificationBell />
-          </nav>
-        </div>
-      </header>
+      <GlobalHeader />
 
       <main className="flex-1 flex flex-col items-center justify-center px-4 py-16 text-center">
         <h1 className="text-3xl sm:text-5xl font-bold text-slate-900 max-w-3xl mb-4">

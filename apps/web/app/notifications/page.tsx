@@ -4,6 +4,8 @@ import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { Bell, Check, CheckCheck, Trash2, Settings, Loader2 } from 'lucide-react';
 import { fetchApi } from '@/lib/api';
+import GlobalHeader from '@/components/GlobalHeader';
+import Breadcrumbs from '@/components/seo/Breadcrumbs';
 
 interface NotificationItem {
   id: string;
@@ -107,8 +109,11 @@ export default function NotificationsCenterPage() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
-      <header className="bg-white border-b border-slate-200 px-6 py-4">
-        <div className="max-w-4xl mx-auto flex items-center justify-between gap-4">
+      <GlobalHeader />
+
+      <main className="max-w-4xl mx-auto p-6 space-y-5">
+        <Breadcrumbs items={[{ label: 'Home', href: '/' }, { label: 'Notifications' }]} />
+        <div className="flex items-center justify-between gap-4">
           <div className="flex items-center gap-2.5">
             <Bell className="w-6 h-6 text-indigo-600" />
             <h1 className="text-xl font-bold">Notification Center</h1>
@@ -118,20 +123,14 @@ export default function NotificationsCenterPage() {
               </span>
             )}
           </div>
-          <div className="flex items-center gap-3 text-sm">
-            <Link
-              href="/settings/notifications"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-200 rounded-xl hover:bg-slate-50"
-            >
-              <Settings className="w-4 h-4" />
-              Preferences
-            </Link>
-            <Link href="/" className="text-slate-500 hover:text-slate-800">Home</Link>
-          </div>
+          <Link
+            href="/settings/notifications"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-sm hover:bg-slate-50"
+          >
+            <Settings className="w-4 h-4" />
+            Preferences
+          </Link>
         </div>
-      </header>
-
-      <main className="max-w-4xl mx-auto p-6 space-y-5">
         {/* Controls */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex gap-2">

@@ -1,26 +1,16 @@
 import Link from 'next/link';
-import { Users, PlusCircle, MessageSquare, Compass } from 'lucide-react';
+import { PlusCircle, MessageSquare, Compass } from 'lucide-react';
+import GlobalHeader from '@/components/GlobalHeader';
+import Breadcrumbs from '@/components/seo/Breadcrumbs';
 
 export default function CommunityHubPage() {
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
-      <header className="bg-white border-b border-slate-200 px-6 py-4">
-        <div className="max-w-5xl mx-auto flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <Users className="w-6 h-6 text-indigo-600" />
-            <h1 className="text-xl font-bold">Community Hub</h1>
-          </div>
-          <div className="flex items-center gap-4 text-sm font-medium">
-            <Link href="/chat" className="inline-flex items-center gap-1.5 text-slate-600 hover:text-indigo-600">
-              <MessageSquare className="w-4 h-4" />
-              Private Chat
-            </Link>
-            <Link href="/" className="text-slate-500 hover:text-slate-800">Home</Link>
-          </div>
-        </div>
-      </header>
+      <GlobalHeader />
 
       <main className="max-w-5xl mx-auto p-6">
+        <Breadcrumbs items={[{ label: 'Home', href: '/' }, { label: 'Community' }]} />
+        <h1 className="text-2xl font-bold mb-6">Community Hub</h1>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           <Link
             href="/community/groups"
