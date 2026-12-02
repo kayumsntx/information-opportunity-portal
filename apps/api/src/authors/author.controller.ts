@@ -15,13 +15,17 @@ import { AuthorsService } from './authors.service.js';
 import { UpdateOwnProfileDto } from './dto/update-own-profile.dto.js';
 import { AuthorProfileResponseDto } from './dto/author-response.dto.js';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
+import { RolesGuard } from '../auth/guards/roles.guard.js';
 import { PermissionsGuard } from '../auth/guards/permissions.guard.js';
+import { Roles } from '../auth/decorators/roles.decorator.js';
+import { SystemRole } from '../auth/constants/rbac.constants.js';
 import { Permissions } from '../auth/decorators/permissions.decorator.js';
 import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 
 @ApiTags('Author / Self')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, RolesGuard, PermissionsGuard)
+@Roles(SystemRole.CATEGORY_AUTHOR, SystemRole.SUPER_ADMIN)
 @Controller('api/v1/author')
 export class AuthorController {
   constructor(private readonly authorsService: AuthorsService) {}

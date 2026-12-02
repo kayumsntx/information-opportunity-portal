@@ -12,7 +12,10 @@ import {
   HttpStatus,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
+import { RolesGuard } from '../auth/guards/roles.guard.js';
 import { PermissionsGuard } from '../auth/guards/permissions.guard.js';
+import { Roles } from '../auth/decorators/roles.decorator.js';
+import { SystemRole } from '../auth/constants/rbac.constants.js';
 import { Permissions } from '../auth/decorators/permissions.decorator.js';
 import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 import { PostsService } from './posts.service.js';
@@ -22,7 +25,8 @@ import { SubmitPostDto } from './dto/submit-post.dto.js';
 import { PostQueryDto } from './dto/post-query.dto.js';
 
 @Controller('api/v1/author/posts')
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, RolesGuard, PermissionsGuard)
+@Roles(SystemRole.CATEGORY_AUTHOR, SystemRole.SUPER_ADMIN)
 export class AuthorPostsController {
   constructor(private readonly postsService: PostsService) {}
 

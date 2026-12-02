@@ -9,6 +9,9 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
+import { RolesGuard } from '../auth/guards/roles.guard.js';
+import { Roles } from '../auth/decorators/roles.decorator.js';
+import { SystemRole } from '../auth/constants/rbac.constants.js';
 import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 import { WalletService } from './wallet.service.js';
 import {
@@ -19,7 +22,8 @@ import {
 } from './dto/wallet.dto.js';
 
 @Controller('api/v1/author-wallet')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles(SystemRole.CATEGORY_AUTHOR, SystemRole.SUPER_ADMIN)
 export class AuthorWalletController {
   constructor(private readonly walletService: WalletService) {}
 

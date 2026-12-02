@@ -1,10 +1,11 @@
 'use client';
 
-import React, { Suspense, useState, useEffect } from 'react';
+import React, { Suspense, useState } from 'react';
 import Link from 'next/link';
-import { usePathname, useSearchParams } from 'next/navigation';
-import { Globe, Menu, X, MessageSquare, LogOut } from 'lucide-react';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { Globe, Menu, X, MessageSquare, LogOut, User } from 'lucide-react';
 import NotificationBell from '@/components/NotificationBell';
+import { useAuth } from '@/lib/auth';
 
 const NAV_ITEMS = [
   { label: 'Home', href: '/', matchPath: '/', matchType: null },
@@ -21,21 +22,14 @@ const NAV_ITEMS = [
 function GlobalHeaderInner() {
   const pathname = usePathname() || '/';
   const searchParams = useSearchParams();
+  const router = useRouter();
   const activeType = searchParams.get('contentType');
 
+  const { user, isAuthenticated, isLoading, hasRole, logout } = useAuth();
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
 
-  useEffect(() => {
-    let active = true;
-    const checkAuth = async () => {
-      await Promise.resolve();
-      if (!active || typeof window === 'undefined') return;
-      setIsAuthenticated(Boolean(localStorage.getItem('access_token')));
-    };
-    void checkAuth();
-    return () => { active = false; };
-  }, [pathname]);
+  const isAdmin = hasRole('SUPER_ADMIN');
+  const isAuthor = hasRole('CATEGORY_AUTHOR');
 
   const isActiveItem = (item: (typeof NAV_ITEMS)[number]) => {
     if (item.href === '/') return pathname === '/';
@@ -45,12 +39,10 @@ function GlobalHeaderInner() {
     return pathname.startsWith(item.matchPath);
   };
 
-  const handleSignOut = () => {
-    if (typeof window !== 'undefined') {
-      localStorage.removeItem('access_token');
-      localStorage.removeItem('refresh_token');
-      setIsAuthenticated(false);
-    }
+  const handleSignOut = async () => {
+    setMobileOpen(false);
+    await logout();
+    router.replace('/login');
   };
 
   return (
@@ -88,53 +80,76 @@ function GlobalHeaderInner() {
 
         {/* Right Actions */}
         <div className="flex items-center gap-2 shrink-0">
-          <Link
-            href="/chat"
-            aria-label="Private Chat"
-            className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-indigo-600"
-          >
-            <MessageSquare className="w-4 h-4" />
-            <span>Chat</span>
-          </Link>
-
-          <NotificationBell />
-
-          {isAuthenticated ? (
-            <div className="hidden sm:flex items-center gap-1.5">
+          {isLoading ? (
+            <div className="hidden sm:block w-24 h-7 rounded-lg bg-slate-100 animate-pulse" />
+          ) : isAuthenticated && user ? (
+            <>
               <Link
-                href="/author/dashboard"
-                className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-100"
+                href="/chat"
+                aria-label="Private Chat"
+                className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-indigo-600"
               >
-                Author
+                <MessageSquare className="w-4 h-4" />
+                <span>Chat</span>
               </Link>
-              <Link
-                href="/admin"
-                className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 text-white hover:bg-indigo-700"
-              >
-                Admin
-              </Link>
-              <button
-                type="button"
-                onClick={handleSignOut}
-                aria-label="Sign out"
-                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-red-600"
-              >
-                <LogOut className="w-4 h-4" />
-              </button>
-            </div>
+
+              <NotificationBell />
+
+              <div className="hidden sm:flex items-center gap-1.5">
+                <Link
+                  href="/dashboard"
+                  className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-100"
+                >
+                  Dashboard
+                </Link>
+                <Link
+                  href="/profile"
+                  aria-label="My Profile"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-100"
+                >
+                  <User className="w-3.5 h-3.5" />
+                  <span>Profile</span>
+                </Link>
+                {isAuthor && (
+                  <Link
+                    href="/author/dashboard"
+                    className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                  >
+                    Author Studio
+                  </Link>
+                )}
+                {isAdmin && (
+                  <Link
+                    href="/admin"
+                    className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 text-white hover:bg-indigo-700"
+                  >
+                    Admin
+                  </Link>
+                )}
+                <button
+                  type="button"
+                  onClick={handleSignOut}
+                  aria-label="Logout"
+                  className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:bg-red-50 hover:text-red-600"
+                >
+                  <LogOut className="w-4 h-4" />
+                  <span className="hidden lg:inline">Logout</span>
+                </button>
+              </div>
+            </>
           ) : (
             <div className="hidden sm:flex items-center gap-1.5">
               <Link
-                href="/author/dashboard"
-                className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100"
+                href="/login"
+                className="px-3 py-1.5 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-100"
               >
-                Author Studio
+                Login
               </Link>
               <Link
-                href="/admin"
-                className="px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 text-slate-700 hover:bg-slate-50"
+                href="/register"
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700"
               >
-                Admin
+                Register
               </Link>
             </div>
           )}
@@ -182,27 +197,73 @@ function GlobalHeaderInner() {
           </div>
 
           <div className="pt-2 mt-2 border-t border-slate-100 flex flex-wrap gap-2">
-            <Link
-              href="/chat"
-              onClick={() => setMobileOpen(false)}
-              className="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 text-slate-700"
-            >
-              Private Chat
-            </Link>
-            <Link
-              href="/author/dashboard"
-              onClick={() => setMobileOpen(false)}
-              className="px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-50 text-emerald-700"
-            >
-              Author Dashboard
-            </Link>
-            <Link
-              href="/admin"
-              onClick={() => setMobileOpen(false)}
-              className="px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 text-white"
-            >
-              Admin Dashboard
-            </Link>
+            {isAuthenticated && user ? (
+              <>
+                <Link
+                  href="/dashboard"
+                  onClick={() => setMobileOpen(false)}
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 text-slate-700"
+                >
+                  Dashboard
+                </Link>
+                <Link
+                  href="/profile"
+                  onClick={() => setMobileOpen(false)}
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 text-slate-700"
+                >
+                  Profile
+                </Link>
+                <Link
+                  href="/chat"
+                  onClick={() => setMobileOpen(false)}
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 text-slate-700"
+                >
+                  Chat
+                </Link>
+                {isAuthor && (
+                  <Link
+                    href="/author/dashboard"
+                    onClick={() => setMobileOpen(false)}
+                    className="px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-50 text-emerald-700"
+                  >
+                    Author Studio
+                  </Link>
+                )}
+                {isAdmin && (
+                  <Link
+                    href="/admin"
+                    onClick={() => setMobileOpen(false)}
+                    className="px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 text-white"
+                  >
+                    Admin Dashboard
+                  </Link>
+                )}
+                <button
+                  type="button"
+                  onClick={handleSignOut}
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium bg-red-50 text-red-700"
+                >
+                  Logout
+                </button>
+              </>
+            ) : (
+              <>
+                <Link
+                  href="/login"
+                  onClick={() => setMobileOpen(false)}
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 text-slate-700"
+                >
+                  Login
+                </Link>
+                <Link
+                  href="/register"
+                  onClick={() => setMobileOpen(false)}
+                  className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 text-white"
+                >
+                  Register
+                </Link>
+              </>
+            )}
           </div>
         </nav>
       )}

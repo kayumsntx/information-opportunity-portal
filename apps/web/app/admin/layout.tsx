@@ -2,9 +2,11 @@
 
 import React, { useState, Suspense } from 'react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import NotificationBell from '@/components/NotificationBell';
 import Breadcrumbs from '@/components/seo/Breadcrumbs';
+import ProtectedRoute from '@/components/auth/ProtectedRoute';
+import { useAuth } from '@/lib/auth';
 import {
   FolderTree,
   Users,
@@ -21,6 +23,7 @@ import {
   Wallet,
   Megaphone,
   ExternalLink,
+  LogOut,
 } from 'lucide-react';
 
 interface AdminLayoutProps {
@@ -105,8 +108,22 @@ function NavLinks({
 
 export default function AdminLayout({ children }: AdminLayoutProps) {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const { user, logout } = useAuth();
+  const router = useRouter();
+
+  const handleLogout = async () => {
+    await logout();
+    router.replace('/login');
+  };
+
+  const adminName =
+    user?.profile?.displayName ||
+    [user?.profile?.firstName, user?.profile?.lastName].filter(Boolean).join(' ') ||
+    user?.email ||
+    'Super Admin';
 
   return (
+    <ProtectedRoute allowedRoles={['SUPER_ADMIN']}>
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col md:flex-row">
       {/* Mobile Topbar */}
       <header className="md:hidden flex items-center justify-between px-4 py-3 bg-white border-b border-slate-200">
@@ -177,9 +194,17 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
               SA
             </div>
             <div className="flex-1 min-w-0">
-              <p className="text-xs font-semibold text-slate-800 truncate">Super Admin</p>
-              <p className="text-[10px] text-emerald-600 font-medium">RBAC Full Access</p>
+              <p className="text-xs font-semibold text-slate-800 truncate">{adminName}</p>
+              <p className="text-[10px] text-emerald-600 font-medium">SUPER_ADMIN</p>
             </div>
+            <button
+              type="button"
+              onClick={handleLogout}
+              aria-label="Logout"
+              className="p-1.5 rounded-lg text-slate-500 hover:bg-red-50 hover:text-red-600"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
           </div>
         </div>
       </aside>
@@ -192,5 +217,6 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
         </div>
       </main>
     </div>
+    </ProtectedRoute>
   );
 }

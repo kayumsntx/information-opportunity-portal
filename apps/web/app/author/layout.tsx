@@ -2,9 +2,11 @@
 
 import React, { useState, Suspense } from 'react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import NotificationBell from '@/components/NotificationBell';
 import Breadcrumbs from '@/components/seo/Breadcrumbs';
+import ProtectedRoute from '@/components/auth/ProtectedRoute';
+import { useAuth } from '@/lib/auth';
 import {
   FileText,
   PlusCircle,
@@ -19,6 +21,8 @@ import {
   Banknote,
   CreditCard,
   ExternalLink,
+  User,
+  LogOut,
 } from 'lucide-react';
 
 interface AuthorLayoutProps {
@@ -42,6 +46,7 @@ function AuthorNavLinks({
     { name: 'Earnings', href: '/author/earnings', icon: Wallet },
     { name: 'Withdrawals', href: '/author/withdrawals', icon: Banknote },
     { name: 'Payment Methods', href: '/author/payment-methods', icon: CreditCard },
+    { name: 'My Profile', href: '/profile', icon: User },
   ];
 
   if (isMobile) {
@@ -99,8 +104,22 @@ function AuthorNavLinks({
 
 export default function AuthorLayout({ children }: AuthorLayoutProps) {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const { user, logout } = useAuth();
+  const router = useRouter();
+
+  const handleLogout = async () => {
+    await logout();
+    router.replace('/login');
+  };
+
+  const authorName =
+    user?.profile?.displayName ||
+    [user?.profile?.firstName, user?.profile?.lastName].filter(Boolean).join(' ') ||
+    user?.email ||
+    'Category Author';
 
   return (
+    <ProtectedRoute allowedRoles={['CATEGORY_AUTHOR', 'SUPER_ADMIN']}>
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col md:flex-row">
       {/* Mobile Topbar */}
       <header className="md:hidden flex items-center justify-between px-4 py-3 bg-white border-b border-slate-200">
@@ -168,9 +187,19 @@ export default function AuthorLayout({ children }: AuthorLayoutProps) {
               CA
             </div>
             <div className="flex-1 min-w-0">
-              <p className="text-xs font-semibold text-slate-800 truncate">Category Author</p>
-              <p className="text-[10px] text-emerald-600 font-medium">Assigned Categories</p>
+              <p className="text-xs font-semibold text-slate-800 truncate">{authorName}</p>
+              <p className="text-[10px] text-emerald-600 font-medium">
+                {user?.roles.includes('SUPER_ADMIN') ? 'SUPER_ADMIN' : 'CATEGORY_AUTHOR'}
+              </p>
             </div>
+            <button
+              type="button"
+              onClick={handleLogout}
+              aria-label="Logout"
+              className="p-1.5 rounded-lg text-slate-500 hover:bg-red-50 hover:text-red-600"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
           </div>
         </div>
       </aside>
@@ -183,5 +212,6 @@ export default function AuthorLayout({ children }: AuthorLayoutProps) {
         {children}
       </main>
     </div>
+    </ProtectedRoute>
   );
 }
