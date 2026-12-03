@@ -185,3 +185,34 @@ export type AuditLogDocument = HydratedDocument<AuditLog>;
 export const AuditLogSchema = SchemaFactory.createForClass(AuditLog);
 AuditLogSchema.index({ entityType: 1, entityId: 1 });
 AuditLogSchema.index({ createdAt: -1 });
+
+export enum RoleAssignmentAction {
+  ASSIGNED = 'ASSIGNED',
+  REVOKED = 'REVOKED',
+}
+
+@Schema({ collection: 'role_assignments', timestamps: { createdAt: true, updatedAt: false }, toJSON: { virtuals: true }, toObject: { virtuals: true } })
+export class RoleAssignment {
+  @Prop({ type: Types.ObjectId, ref: 'User', required: true, index: true })
+  userId!: Types.ObjectId;
+
+  @Prop({ type: Types.ObjectId, ref: 'Role', required: true, index: true })
+  roleId!: Types.ObjectId;
+
+  @Prop({ type: String, enum: RoleAssignmentAction, required: true })
+  action!: RoleAssignmentAction;
+
+  @Prop({ type: Types.ObjectId, ref: 'User', default: null })
+  performedById!: Types.ObjectId | null;
+
+  @Prop({ type: String, default: null, trim: true, maxlength: 500 })
+  reason!: string | null;
+
+  createdAt!: Date;
+}
+
+export type RoleAssignmentDocument = HydratedDocument<RoleAssignment>;
+export const RoleAssignmentSchema = SchemaFactory.createForClass(RoleAssignment);
+RoleAssignmentSchema.index({ userId: 1, createdAt: -1 });
+RoleAssignmentSchema.index({ roleId: 1, createdAt: -1 });
+RoleAssignmentSchema.index({ performedById: 1, createdAt: -1 });

@@ -10,6 +10,7 @@ import { useAuth } from '@/lib/auth';
 import {
   FolderTree,
   Users,
+  UserCog,
   Shield,
   LayoutDashboard,
   Menu,
@@ -44,6 +45,7 @@ function NavLinks({
     { name: 'Posts', href: '/admin/posts', icon: FileText },
     { name: 'Pending Reviews', href: '/admin/posts/pending', icon: Clock },
     { name: 'Categories', href: '/admin/categories', icon: FolderTree },
+    { name: 'Users', href: '/admin/users', icon: UserCog },
     { name: 'Authors', href: '/admin/authors', icon: Users },
     { name: 'Points & Earnings', href: '/admin/wallet', icon: Wallet },
     { name: 'Advertisements', href: '/admin/advertisements', icon: Megaphone },

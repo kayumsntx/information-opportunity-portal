@@ -5,6 +5,7 @@ import {
   HttpStatus,
   Injectable,
   Logger,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
@@ -23,6 +24,9 @@ import {
 import { AccountStatus } from '../database/enums.js';
 import {
   Role,
+  RoleAssignment,
+  RoleAssignmentAction,
+  RoleAssignmentDocument,
   RoleDocument,
   User,
   UserDocument,
@@ -53,6 +57,9 @@ export class AuthService {
     private readonly sessionModel: Model<UserSessionDocument>,
     @InjectConnection() private readonly connection: Connection,
     private readonly jwtService: JwtService,
+    @Optional()
+    @InjectModel(RoleAssignment.name)
+    private readonly roleAssignmentModel?: Model<RoleAssignmentDocument>,
   ) {}
 
   private checkLoginLockout(key: string) {
@@ -175,6 +182,21 @@ export class AuthService {
           { session },
         );
         createdUser = user;
+
+        if (this.roleAssignmentModel) {
+          await this.roleAssignmentModel.create(
+            [
+              {
+                userId: user._id,
+                roleId: registeredRole._id,
+                action: RoleAssignmentAction.ASSIGNED,
+                performedById: null,
+                reason: 'Automatic role assignment on registration',
+              },
+            ],
+            { session },
+          );
+        }
       });
     } finally {
       await session.endSession();

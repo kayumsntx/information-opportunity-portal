@@ -98,6 +98,7 @@ export class RolesController {
       userId,
       dto.roleId,
       currentAdminId,
+      dto.reason,
     );
   }
 

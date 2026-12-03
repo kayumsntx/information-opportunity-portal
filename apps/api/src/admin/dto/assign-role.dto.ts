@@ -1,5 +1,5 @@
-import { ApiProperty } from '@nestjs/swagger';
-import { IsMongoId, IsNotEmpty } from 'class-validator';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { IsMongoId, IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
 
 export class AssignRoleDto {
   @ApiProperty({
@@ -9,4 +9,13 @@ export class AssignRoleDto {
   @IsMongoId({ message: 'roleId must be a valid MongoDB ObjectId' })
   @IsNotEmpty({ message: 'roleId is required' })
   roleId!: string;
+
+  @ApiPropertyOptional({
+    description: 'Optional reason or audit note for assigning the role',
+    maxLength: 500,
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
 }

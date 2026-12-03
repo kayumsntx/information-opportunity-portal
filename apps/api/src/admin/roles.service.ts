@@ -1,8 +1,10 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import type { Connection, Model } from 'mongoose';
@@ -14,9 +16,14 @@ import {
   Permission,
   PermissionDocument,
   Role,
+  RoleAssignment,
+  RoleAssignmentAction,
+  RoleAssignmentDocument,
   RoleDocument,
   User,
   UserDocument,
+  UserSession,
+  UserSessionDocument,
 } from '../database/schemas/auth.schema.js';
 
 @Injectable()
@@ -29,6 +36,12 @@ export class RolesService {
     @InjectModel(AuditLog.name)
     private readonly auditLogModel: Model<AuditLogDocument>,
     @InjectConnection() private readonly connection: Connection,
+    @Optional()
+    @InjectModel(UserSession.name)
+    private readonly sessionModel?: Model<UserSessionDocument>,
+    @Optional()
+    @InjectModel(RoleAssignment.name)
+    private readonly roleAssignmentModel?: Model<RoleAssignmentDocument>,
   ) {}
 
   async findAllRoles() {
@@ -100,7 +113,16 @@ export class RolesService {
     }));
   }
 
-  async assignRoleToUser(userId: string, roleId: string, assignedBy: string) {
+  async assignRoleToUser(
+    userId: string,
+    roleId: string,
+    assignedBy: string,
+    reason?: string,
+  ) {
+    if (userId === assignedBy) {
+      throw new ForbiddenException('You cannot modify your own roles');
+    }
+
     const user = await this.userModel.findById(userId);
     if (!user) {
       throw new NotFoundException(`User with ID '${userId}' not found`);
@@ -125,6 +147,29 @@ export class RolesService {
           { session },
         );
 
+        if (this.sessionModel) {
+          await this.sessionModel.updateMany(
+            { userId: user._id, isRevoked: false },
+            { $set: { isRevoked: true } },
+            { session },
+          );
+        }
+
+        if (this.roleAssignmentModel) {
+          await this.roleAssignmentModel.create(
+            [
+              {
+                userId: user._id,
+                roleId: role._id,
+                action: RoleAssignmentAction.ASSIGNED,
+                performedById: assignedBy,
+                reason: reason?.trim() || null,
+              },
+            ],
+            { session },
+          );
+        }
+
         await this.auditLogModel.create(
           [
             {
@@ -139,6 +184,7 @@ export class RolesService {
                 roleId,
                 roleName: role.name,
                 assignedBy,
+                ...(reason?.trim() ? { reason: reason.trim() } : {}),
               },
             },
           ],
@@ -161,7 +207,16 @@ export class RolesService {
     };
   }
 
-  async revokeRoleFromUser(userId: string, roleId: string, revokedBy: string) {
+  async revokeRoleFromUser(
+    userId: string,
+    roleId: string,
+    revokedBy: string,
+    reason?: string,
+  ) {
+    if (userId === revokedBy) {
+      throw new ForbiddenException('You cannot modify your own roles');
+    }
+
     const user = await this.userModel.findById(userId);
     const role = await this.roleModel.findById(roleId);
 
@@ -195,6 +250,29 @@ export class RolesService {
           { session },
         );
 
+        if (this.sessionModel) {
+          await this.sessionModel.updateMany(
+            { userId: user._id, isRevoked: false },
+            { $set: { isRevoked: true } },
+            { session },
+          );
+        }
+
+        if (this.roleAssignmentModel) {
+          await this.roleAssignmentModel.create(
+            [
+              {
+                userId: user._id,
+                roleId: role._id,
+                action: RoleAssignmentAction.REVOKED,
+                performedById: revokedBy,
+                reason: reason?.trim() || null,
+              },
+            ],
+            { session },
+          );
+        }
+
         await this.auditLogModel.create(
           [
             {
@@ -209,6 +287,7 @@ export class RolesService {
                 roleId,
                 roleName: role.name,
                 revokedBy,
+                ...(reason?.trim() ? { reason: reason.trim() } : {}),
               },
             },
           ],
