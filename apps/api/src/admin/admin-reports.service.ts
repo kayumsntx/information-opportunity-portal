@@ -1,7 +1,9 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
+import { InjectModel } from '@nestjs/mongoose';
 import { IsEnum, IsOptional, IsString, MaxLength } from 'class-validator';
-import { PrismaService } from '../database/prisma.service.js';
-import { ReportStatus, ReportTargetType } from '../generated/prisma/enums.js';
+import type { Model } from 'mongoose';
+import { ReportStatus, ReportTargetType } from '../database/enums.js';
+import { ChatReport, ChatReportDocument } from '../database/schemas/community.schema.js';
 
 export class ReviewChatReportDto {
   @IsEnum(ReportStatus)
@@ -15,52 +17,54 @@ export class ReviewChatReportDto {
 
 @Injectable()
 export class AdminReportsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    @InjectModel(ChatReport.name)
+    private readonly chatReportModel: Model<ChatReportDocument>,
+  ) {}
 
   async listChatReports(status?: ReportStatus) {
-    return this.prisma.chatReport.findMany({
-      where: {
-        targetType: { in: [ReportTargetType.USER, ReportTargetType.PRIVATE_MESSAGE] },
+    return this.chatReportModel
+      .find({
+        targetType: { $in: [ReportTargetType.USER, ReportTargetType.PRIVATE_MESSAGE] },
         ...(status ? { status } : {}),
-      },
-      include: {
-        reporter: { select: { id: true, email: true } },
-        reportedUser: { select: { id: true, email: true } },
-        message: { select: { id: true, content: true, isDeleted: true, createdAt: true } },
-        reviewedBy: { select: { id: true, email: true } },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
+      })
+      .populate('reporterId', 'email')
+      .populate('reportedUserId', 'email')
+      .populate('messageId', 'content deletedAt createdAt')
+      .populate('reviewedById', 'email')
+      .sort({ createdAt: -1 })
+      .lean({ virtuals: true });
   }
 
   async listGroupReports(status?: ReportStatus) {
-    return this.prisma.chatReport.findMany({
-      where: {
-        targetType: { in: [ReportTargetType.GROUP, ReportTargetType.GROUP_MESSAGE] },
+    return this.chatReportModel
+      .find({
+        targetType: { $in: [ReportTargetType.GROUP, ReportTargetType.GROUP_MESSAGE] },
         ...(status ? { status } : {}),
-      },
-      include: {
-        reporter: { select: { id: true, email: true } },
-        group: { select: { id: true, name: true, slug: true } },
-        groupMessage: { select: { id: true, content: true, isDeleted: true, createdAt: true } },
-        reviewedBy: { select: { id: true, email: true } },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
+      })
+      .populate('reporterId', 'email')
+      .populate('groupId', 'name slug')
+      .populate('groupMessageId', 'content deletedAt createdAt')
+      .populate('reviewedById', 'email')
+      .sort({ createdAt: -1 })
+      .lean({ virtuals: true });
   }
 
   async reviewReport(reportId: string, adminId: string, dto: ReviewChatReportDto) {
-    const report = await this.prisma.chatReport.findUnique({ where: { id: reportId } });
-    if (!report) throw new NotFoundException('Report not found');
-
-    return this.prisma.chatReport.update({
-      where: { id: reportId },
-      data: {
-        status: dto.status,
-        resolutionNote: dto.resolutionNote,
-        reviewedById: adminId,
-        reviewedAt: new Date(),
+    const report = await this.chatReportModel.findByIdAndUpdate(
+      reportId,
+      {
+        $set: {
+          status: dto.status,
+          resolutionNotes: dto.resolutionNote ?? null,
+          reviewedById: adminId,
+          reviewedAt: new Date(),
+        },
       },
-    });
+      { new: true },
+    );
+
+    if (!report) throw new NotFoundException('Report not found');
+    return report;
   }
 }

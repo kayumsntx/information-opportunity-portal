@@ -3,7 +3,7 @@ import {
   IsOptional,
   IsArray,
   IsEnum,
-  IsUUID,
+  IsMongoId,
   MaxLength,
   MinLength,
   IsInt,
@@ -11,10 +11,10 @@ import {
   Max,
 } from 'class-validator';
 import { Type } from 'class-transformer';
-import { ReportTargetType } from '../../generated/prisma/enums.js';
+import { ReportTargetType } from '../../database/enums.js';
 
 export class StartConversationDto {
-  @IsUUID()
+  @IsMongoId()
   recipientId!: string;
 }
 
@@ -25,12 +25,12 @@ export class SendPrivateMessageDto {
   content!: string;
 
   @IsOptional()
-  @IsUUID()
+  @IsMongoId()
   replyToId?: string;
 
   @IsOptional()
   @IsArray()
-  @IsUUID('all', { each: true })
+  @IsMongoId({ each: true })
   attachmentIds?: string[];
 }
 
@@ -73,19 +73,19 @@ export class CreateChatReportDto {
   targetType!: ReportTargetType;
 
   @IsOptional()
-  @IsUUID()
+  @IsMongoId()
   reportedUserId?: string;
 
   @IsOptional()
-  @IsUUID()
+  @IsMongoId()
   messageId?: string;
 
   @IsOptional()
-  @IsUUID()
+  @IsMongoId()
   groupMessageId?: string;
 
   @IsOptional()
-  @IsUUID()
+  @IsMongoId()
   groupId?: string;
 
   @IsString()

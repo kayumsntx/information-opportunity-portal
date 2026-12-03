@@ -1,6 +1,6 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { IsEnum, IsNotEmpty } from 'class-validator';
-import { AuthorStatus } from '../../generated/prisma/enums.js';
+import { AuthorStatus } from '../../database/enums.js';
 
 export class AuthorStatusDto {
   @ApiProperty({

@@ -4,7 +4,7 @@ import {
   IsEnum,
   IsBoolean,
   IsInt,
-  IsUUID,
+  IsMongoId,
   IsDateString,
   IsArray,
   Matches,
@@ -19,7 +19,7 @@ import {
   AdPlacementKey,
   AdProviderType,
   AdTargetDevice,
-} from '../../generated/prisma/enums.js';
+} from '../../database/enums.js';
 
 export class UpsertProviderDto {
   @IsString()
@@ -156,7 +156,7 @@ export class CreateCampaignDto {
   @MaxLength(200)
   altText!: string;
 
-  @IsUUID()
+  @IsMongoId()
   placementId!: string;
 
   @IsDateString()
@@ -213,7 +213,7 @@ export class UpdateCampaignDto {
   altText?: string;
 
   @IsOptional()
-  @IsUUID()
+  @IsMongoId()
   placementId?: string;
 
   @IsOptional()

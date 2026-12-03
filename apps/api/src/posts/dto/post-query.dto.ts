@@ -1,6 +1,6 @@
 import { IsOptional, IsString, IsEnum, IsBoolean, IsInt, Min, Max } from 'class-validator';
 import { Type } from 'class-transformer';
-import { ContentType, PostStatus } from '../../generated/prisma/enums.js';
+import { ContentType, PostStatus } from '../../database/enums.js';
 
 export class PostQueryDto {
   @IsOptional()

@@ -1,13 +1,14 @@
 import {
-  Injectable,
-  ForbiddenException,
-  NotFoundException,
   BadRequestException,
+  ForbiddenException,
   Inject,
+  Injectable,
+  NotFoundException,
 } from '@nestjs/common';
+import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import * as path from 'path';
 import * as fs from 'fs';
-import { PrismaService } from '../database/prisma.service.js';
+import { Types, type Connection, type Model } from 'mongoose';
 import { STORAGE_SERVICE } from '../storage/storage.interface.js';
 import type { IStorageService, UploadedFile } from '../storage/storage.interface.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
@@ -16,28 +17,28 @@ import {
   MessageDeliveryStatus,
   NotificationType,
   ReportTargetType,
-} from '../generated/prisma/enums.js';
+} from '../database/enums.js';
 import {
-  SendPrivateMessageDto,
+  ChatBlock,
+  ChatBlockDocument,
+  ChatReport,
+  ChatReportDocument,
+  Conversation,
+  ConversationDocument,
+  GroupMember,
+  GroupMemberDocument,
+  Message,
+  MessageAttachment,
+  MessageAttachmentDocument,
+  MessageDocument,
+} from '../database/schemas/community.schema.js';
+import { User, UserDocument } from '../database/schemas/auth.schema.js';
+import {
+  CreateChatReportDto,
   EditMessageDto,
   QueryMessagesDto,
-  CreateChatReportDto,
+  SendPrivateMessageDto,
 } from './dto/chat.dto.js';
-
-const USER_PUBLIC_SELECT = {
-  id: true,
-  email: true,
-  profile: {
-    select: {
-      displayName: true,
-      firstName: true,
-      lastName: true,
-      avatarUrl: true,
-      showOnlineStatus: true,
-      lastSeenAt: true,
-    },
-  },
-};
 
 const ALLOWED_ATTACHMENT_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.pdf', '.txt', '.docx']);
 const ALLOWED_ATTACHMENT_MIMES = new Set([
@@ -48,189 +49,257 @@ const ALLOWED_ATTACHMENT_MIMES = new Set([
   'text/plain',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
 ]);
-const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10MB
-const MAX_DOC_BYTES = 20 * 1024 * 1024;   // 20MB
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_DOC_BYTES = 20 * 1024 * 1024;
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 @Injectable()
 export class ChatService {
   constructor(
-    private readonly prisma: PrismaService,
+    @InjectModel(Conversation.name)
+    private readonly conversationModel: Model<ConversationDocument>,
+    @InjectModel(Message.name)
+    private readonly messageModel: Model<MessageDocument>,
+    @InjectModel(MessageAttachment.name)
+    private readonly attachmentModel: Model<MessageAttachmentDocument>,
+    @InjectModel(ChatBlock.name)
+    private readonly chatBlockModel: Model<ChatBlockDocument>,
+    @InjectModel(ChatReport.name)
+    private readonly chatReportModel: Model<ChatReportDocument>,
+    @InjectModel(GroupMember.name)
+    private readonly groupMemberModel: Model<GroupMemberDocument>,
+    @InjectModel(User.name) private readonly userModel: Model<UserDocument>,
+    @InjectConnection() private readonly connection: Connection,
     @Inject(STORAGE_SERVICE) private readonly storage: IStorageService,
     private readonly notifications: NotificationsService,
   ) {}
 
-  // ─── Authorization & Block Helpers ──────────────────────────────────────────
+  private formatPublicUser(u: any) {
+    if (!u || !u._id) return null;
+    return {
+      id: u._id.toString(),
+      email: u.email,
+      profile: u.profile
+        ? {
+            displayName: u.profile.displayName ?? null,
+            firstName: u.profile.firstName ?? null,
+            lastName: u.profile.lastName ?? null,
+            avatarUrl: u.profile.avatarUrl ?? null,
+            showOnlineStatus: u.profile.showOnlineStatus ?? true,
+            lastSeenAt: u.profile.lastSeenAt ?? null,
+          }
+        : null,
+    };
+  }
+
+  private formatConversation(conv: any, currentUserId?: string) {
+    const id = conv._id.toString();
+    const members = (conv.participants || []).map((p: any) => {
+      const userObj = this.formatPublicUser(p.userId);
+      const uid = userObj ? userObj.id : String(p.userId);
+      if (
+        currentUserId &&
+        uid !== currentUserId &&
+        userObj?.profile &&
+        !userObj.profile.showOnlineStatus
+      ) {
+        userObj.profile.lastSeenAt = null;
+      }
+      return {
+        userId: uid,
+        lastReadAt: p.lastReadAt ?? null,
+        joinedAt: p.joinedAt ?? conv.createdAt,
+        user: userObj,
+      };
+    });
+
+    return {
+      ...conv,
+      id,
+      members,
+    };
+  }
+
+  private async formatMessage(msg: any) {
+    if (!msg) return null;
+    const id = msg._id.toString();
+    const senderObj = this.formatPublicUser(msg.senderId);
+    const attachments = await this.attachmentModel
+      .find({ messageId: msg._id })
+      .lean();
+
+    return {
+      ...msg,
+      id,
+      conversationId: msg.conversationId.toString(),
+      senderId: senderObj ? senderObj.id : String(msg.senderId),
+      sender: senderObj,
+      replyTo: msg.replyToId && msg.replyToId._id
+        ? {
+            id: msg.replyToId._id.toString(),
+            content: msg.replyToId.content,
+            senderId: msg.replyToId.senderId?.toString(),
+            isDeleted: Boolean(msg.replyToId.isDeleted),
+          }
+        : null,
+      attachments: attachments.map((a) => ({ ...a, id: a._id.toString() })),
+    };
+  }
 
   async assertParticipant(conversationId: string, userId: string) {
-    const member = await this.prisma.conversationMember.findUnique({
-      where: { conversationId_userId: { conversationId, userId } },
-    });
-    if (!member) {
+    const conv = await this.conversationModel
+      .findOne({
+        _id: conversationId,
+        'participants.userId': new Types.ObjectId(userId),
+      })
+      .lean();
+    if (!conv) {
       throw new ForbiddenException('You are not a participant in this conversation');
     }
-    return member;
+    return conv.participants.find((p) => p.userId.toString() === userId)!;
   }
 
   async assertNotBlocked(userA: string, userB: string) {
-    const block = await this.prisma.chatBlock.findFirst({
-      where: {
-        OR: [
+    const block = await this.chatBlockModel
+      .findOne({
+        $or: [
           { blockerId: userA, blockedId: userB },
           { blockerId: userB, blockedId: userA },
         ],
-      },
-    });
+      })
+      .lean();
     if (block) {
       throw new ForbiddenException('Interaction blocked between these users');
     }
   }
-
-  // ─── Conversations ──────────────────────────────────────────────────────────
 
   async startOrGetConversation(userId: string, recipientId: string) {
     if (userId === recipientId) {
       throw new BadRequestException('Cannot start a conversation with yourself');
     }
 
-    const recipient = await this.prisma.user.findUnique({
-      where: { id: recipientId },
-      select: { id: true, status: true },
-    });
+    const recipient = await this.userModel
+      .findById(recipientId)
+      .select('status')
+      .lean();
     if (!recipient || recipient.status !== AccountStatus.ACTIVE) {
       throw new NotFoundException('Recipient user not found or inactive');
     }
 
     await this.assertNotBlocked(userId, recipientId);
 
-    // Check if 1-to-1 conversation already exists between these two users
-    const existing = await this.prisma.conversation.findFirst({
-      where: {
-        AND: [
-          { members: { some: { userId } } },
-          { members: { some: { userId: recipientId } } },
-        ],
-      },
-      include: {
-        members: { include: { user: { select: USER_PUBLIC_SELECT } } },
-      },
-    });
+    const u1 = new Types.ObjectId(userId);
+    const u2 = new Types.ObjectId(recipientId);
+
+    const existing = await this.conversationModel
+      .findOne({
+        isGroup: false,
+        'participants.userId': { $all: [u1, u2] },
+      })
+      .populate('participants.userId', 'email profile')
+      .lean();
 
     if (existing) {
-      return existing;
+      return this.formatConversation(existing, userId);
     }
 
-    return this.prisma.conversation.create({
-      data: {
-        members: {
-          create: [{ userId }, { userId: recipientId }],
-        },
-      },
-      include: {
-        members: { include: { user: { select: USER_PUBLIC_SELECT } } },
-      },
+    const created = await this.conversationModel.create({
+      isGroup: false,
+      participants: [{ userId: u1 }, { userId: u2 }],
     });
+
+    const populated = await this.conversationModel
+      .findById(created._id)
+      .populate('participants.userId', 'email profile')
+      .lean();
+
+    return this.formatConversation(populated, userId);
   }
 
   async listConversations(userId: string) {
-    const conversations = await this.prisma.conversation.findMany({
-      where: { members: { some: { userId } } },
-      include: {
-        members: { include: { user: { select: USER_PUBLIC_SELECT } } },
-        messages: {
-          orderBy: { createdAt: 'desc' },
-          take: 1,
-          select: {
-            id: true,
-            content: true,
-            senderId: true,
-            isDeleted: true,
-            deliveryStatus: true,
-            createdAt: true,
-          },
-        },
-      },
-      orderBy: [{ lastMessageAt: 'desc' }, { updatedAt: 'desc' }],
-    });
+    const uid = new Types.ObjectId(userId);
+    const conversations = await this.conversationModel
+      .find({ 'participants.userId': uid })
+      .populate('participants.userId', 'email profile')
+      .sort({ lastMessageAt: -1, updatedAt: -1 })
+      .lean();
 
-    const results = await Promise.all(
+    return Promise.all(
       conversations.map(async (conv) => {
-        const myMembership = conv.members.find((m) => m.userId === userId);
-        const unreadCount = await this.prisma.message.count({
-          where: {
-            conversationId: conv.id,
-            senderId: { not: userId },
+        const myMembership = conv.participants.find(
+          (p) =>
+            (p.userId as any)._id?.toString() === userId ||
+            String(p.userId) === userId,
+        );
+        const [lastMessageDoc, unreadCount] = await Promise.all([
+          this.messageModel
+            .findOne({ conversationId: conv._id })
+            .select('content senderId isDeleted deliveryStatus createdAt')
+            .sort({ createdAt: -1 })
+            .lean(),
+          this.messageModel.countDocuments({
+            conversationId: conv._id,
+            senderId: { $ne: uid },
             isDeleted: false,
             ...(myMembership?.lastReadAt
-              ? { createdAt: { gt: myMembership.lastReadAt } }
+              ? { createdAt: { $gt: myMembership.lastReadAt } }
               : {}),
-          },
-        });
-
-        // Respect privacy setting for lastSeenAt on other participants
-        const sanitizedMembers = conv.members.map((m) => {
-          if (m.userId !== userId && m.user.profile && !m.user.profile.showOnlineStatus) {
-            return {
-              ...m,
-              user: {
-                ...m.user,
-                profile: { ...m.user.profile, lastSeenAt: null },
-              },
-            };
-          }
-          return m;
-        });
+          }),
+        ]);
 
         return {
-          ...conv,
-          members: sanitizedMembers,
-          lastMessage: conv.messages[0] ?? null,
+          ...this.formatConversation(conv, userId),
+          lastMessage: lastMessageDoc
+            ? {
+                ...lastMessageDoc,
+                id: lastMessageDoc._id.toString(),
+                senderId: lastMessageDoc.senderId.toString(),
+              }
+            : null,
           unreadCount,
         };
       }),
     );
-
-    return results;
   }
 
-  // ─── Messages ───────────────────────────────────────────────────────────────
-
-  async getMessages(conversationId: string, userId: string, query: QueryMessagesDto) {
+  async getMessages(
+    conversationId: string,
+    userId: string,
+    query: QueryMessagesDto,
+  ) {
     await this.assertParticipant(conversationId, userId);
 
     const page = query.page ?? 1;
     const limit = query.limit ?? 30;
     const skip = (page - 1) * limit;
 
-    const where = {
-      conversationId,
-      ...(query.q
-        ? {
-            isDeleted: false,
-            content: { contains: query.q.trim(), mode: 'insensitive' as const },
-          }
-        : {}),
-    };
+    const filter: Record<string, unknown> = { conversationId };
+    if (query.q) {
+      filter.isDeleted = false;
+      filter.content = new RegExp(escapeRegex(query.q.trim()), 'i');
+    }
 
-    const [items, total] = await Promise.all([
-      this.prisma.message.findMany({
-        where,
-        skip,
-        take: limit,
-        orderBy: { createdAt: 'desc' },
-        include: {
-          sender: { select: USER_PUBLIC_SELECT },
-          replyTo: {
-            select: { id: true, content: true, senderId: true, isDeleted: true },
-          },
-          attachments: true,
-          readReceipts: true,
-        },
-      }),
-      this.prisma.message.count({ where }),
+    const [rows, total] = await Promise.all([
+      this.messageModel
+        .find(filter)
+        .populate('senderId', 'email profile')
+        .populate('replyToId', 'content senderId isDeleted')
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      this.messageModel.countDocuments(filter),
     ]);
 
+    const items = await Promise.all(
+      rows.reverse().map((r) => this.formatMessage(r)),
+    );
+
     return {
-      items: items.reverse(),
+      items,
       total,
       page,
       limit,
@@ -238,76 +307,97 @@ export class ChatService {
     };
   }
 
-  async sendMessage(conversationId: string, userId: string, dto: SendPrivateMessageDto) {
+  async sendMessage(
+    conversationId: string,
+    userId: string,
+    dto: SendPrivateMessageDto,
+  ) {
     await this.assertParticipant(conversationId, userId);
 
-    const members = await this.prisma.conversationMember.findMany({
-      where: { conversationId },
-      select: { userId: true },
-    });
-    const otherMember = members.find((m) => m.userId !== userId);
+    const conv = await this.conversationModel
+      .findById(conversationId)
+      .select('participants.userId')
+      .lean();
+    const otherMember = conv?.participants.find(
+      (p) => p.userId.toString() !== userId,
+    );
     if (otherMember) {
-      await this.assertNotBlocked(userId, otherMember.userId);
+      await this.assertNotBlocked(userId, otherMember.userId.toString());
     }
 
     if (dto.replyToId) {
-      const parent = await this.prisma.message.findFirst({
-        where: { id: dto.replyToId, conversationId },
-      });
+      const parent = await this.messageModel
+        .findOne({ _id: dto.replyToId, conversationId })
+        .lean();
       if (!parent) {
-        throw new BadRequestException('Reply target message not found in this conversation');
+        throw new BadRequestException(
+          'Reply target message not found in this conversation',
+        );
       }
     }
 
-    const message = await this.prisma.$transaction(async (tx) => {
-      const created = await tx.message.create({
-        data: {
-          conversationId,
-          senderId: userId,
-          replyToId: dto.replyToId,
-          content: dto.content.trim(),
-          deliveryStatus: MessageDeliveryStatus.SENT,
-        },
-      });
+    const session = await this.connection.startSession();
+    let createdId = '';
 
-      if (dto.attachmentIds && dto.attachmentIds.length > 0) {
-        await tx.messageAttachment.updateMany({
-          where: {
-            id: { in: dto.attachmentIds },
-            uploaderId: userId,
-            messageId: null,
-            groupMessageId: null,
+    try {
+      await session.withTransaction(async () => {
+        const [created] = await this.messageModel.create(
+          [
+            {
+              conversationId,
+              senderId: userId,
+              replyToId: dto.replyToId ?? null,
+              content: dto.content.trim(),
+              deliveryStatus: MessageDeliveryStatus.SENT,
+            },
+          ],
+          { session },
+        );
+        createdId = created._id.toString();
+
+        if (dto.attachmentIds && dto.attachmentIds.length > 0) {
+          await this.attachmentModel.updateMany(
+            {
+              _id: { $in: dto.attachmentIds },
+              uploaderId: userId,
+              messageId: null,
+              groupMessageId: null,
+            },
+            { $set: { messageId: created._id } },
+            { session },
+          );
+        }
+
+        await this.conversationModel.updateOne(
+          {
+            _id: conversationId,
+            'participants.userId': new Types.ObjectId(userId),
           },
-          data: { messageId: created.id },
-        });
-      }
-
-      await tx.conversation.update({
-        where: { id: conversationId },
-        data: { lastMessageAt: new Date() },
-      });
-
-      await tx.conversationMember.update({
-        where: { conversationId_userId: { conversationId, userId } },
-        data: { lastReadAt: new Date() },
-      });
-
-      return tx.message.findUnique({
-        where: { id: created.id },
-        include: {
-          sender: { select: USER_PUBLIC_SELECT },
-          replyTo: {
-            select: { id: true, content: true, senderId: true, isDeleted: true },
+          {
+            $set: {
+              lastMessageAt: new Date(),
+              lastMessagePreview: dto.content.trim().slice(0, 100),
+              'participants.$.lastReadAt': new Date(),
+            },
           },
-          attachments: true,
-          readReceipts: true,
-        },
+          { session },
+        );
       });
-    });
+    } finally {
+      await session.endSession();
+    }
+
+    const populated = await this.messageModel
+      .findById(createdId)
+      .populate('senderId', 'email profile')
+      .populate('replyToId', 'content senderId isDeleted')
+      .lean();
+
+    const message = await this.formatMessage(populated);
 
     if (otherMember && message) {
       await this.notifications.create({
-        userId: otherMember.userId,
+        userId: otherMember.userId.toString(),
         type: NotificationType.PRIVATE_MESSAGE,
         title: 'New Private Message',
         body: message.content.slice(0, 120),
@@ -319,124 +409,146 @@ export class ChatService {
   }
 
   async editMessage(messageId: string, userId: string, dto: EditMessageDto) {
-    const msg = await this.prisma.message.findUnique({ where: { id: messageId } });
+    const msg = await this.messageModel.findById(messageId);
     if (!msg) throw new NotFoundException('Message not found');
-    if (msg.senderId !== userId) {
+    if (msg.senderId.toString() !== userId) {
       throw new ForbiddenException('You can only edit your own messages');
     }
     if (msg.isDeleted) {
       throw new BadRequestException('Cannot edit a deleted message');
     }
 
-    return this.prisma.message.update({
-      where: { id: messageId },
-      data: {
-        content: dto.content.trim(),
-        isEdited: true,
-        editedAt: new Date(),
-      },
-      include: {
-        sender: { select: USER_PUBLIC_SELECT },
-        attachments: true,
-        readReceipts: true,
-      },
-    });
+    const updated = await this.messageModel
+      .findByIdAndUpdate(
+        messageId,
+        {
+          $set: {
+            content: dto.content.trim(),
+            isEdited: true,
+            editedAt: new Date(),
+          },
+        },
+        { new: true },
+      )
+      .populate('senderId', 'email profile')
+      .lean();
+
+    return this.formatMessage(updated);
   }
 
   async deleteMessage(messageId: string, userId: string) {
-    const msg = await this.prisma.message.findUnique({ where: { id: messageId } });
+    const msg = await this.messageModel.findById(messageId);
     if (!msg) throw new NotFoundException('Message not found');
-    if (msg.senderId !== userId) {
+    if (msg.senderId.toString() !== userId) {
       throw new ForbiddenException('You can only delete your own messages');
     }
 
-    return this.prisma.message.update({
-      where: { id: messageId },
-      data: {
-        isDeleted: true,
-        deletedAt: new Date(),
-        content: '[Message deleted]',
-      },
-    });
+    const updated = await this.messageModel
+      .findByIdAndUpdate(
+        messageId,
+        {
+          $set: {
+            isDeleted: true,
+            deletedAt: new Date(),
+            content: '[Message deleted]',
+          },
+        },
+        { new: true },
+      )
+      .lean();
+
+    return {
+      ...updated,
+      id: updated!._id.toString(),
+      conversationId: updated!.conversationId.toString(),
+    };
   }
 
   async markDelivered(messageId: string, userId: string) {
-    const msg = await this.prisma.message.findUnique({ where: { id: messageId } });
+    const msg = await this.messageModel.findById(messageId);
     if (!msg) throw new NotFoundException('Message not found');
-    await this.assertParticipant(msg.conversationId, userId);
+    await this.assertParticipant(msg.conversationId.toString(), userId);
 
-    if (msg.senderId === userId) return msg;
-
-    await this.prisma.messageReadReceipt.upsert({
-      where: { messageId_userId: { messageId, userId } },
-      create: { messageId, userId, deliveredAt: new Date() },
-      update: { deliveredAt: new Date() },
-    });
-
-    if (msg.deliveryStatus === MessageDeliveryStatus.SENT) {
-      return this.prisma.message.update({
-        where: { id: messageId },
-        data: { deliveryStatus: MessageDeliveryStatus.DELIVERED },
-      });
+    if (msg.senderId.toString() === userId) {
+      return {
+        ...msg.toJSON(),
+        conversationId: msg.conversationId.toString(),
+      };
     }
-    return msg;
+
+    const uid = new Types.ObjectId(userId);
+    const now = new Date();
+    const existing = msg.readReceipts.find((r) => r.userId.toString() === userId);
+    if (existing) {
+      existing.deliveredAt = now;
+    } else {
+      msg.readReceipts.push({ userId: uid, deliveredAt: now, readAt: null });
+    }
+    if (msg.deliveryStatus === MessageDeliveryStatus.SENT) {
+      msg.deliveryStatus = MessageDeliveryStatus.DELIVERED;
+    }
+    await msg.save();
+
+    return {
+      ...msg.toJSON(),
+      conversationId: msg.conversationId.toString(),
+    };
   }
 
   async markRead(messageId: string, userId: string) {
-    const msg = await this.prisma.message.findUnique({ where: { id: messageId } });
+    const msg = await this.messageModel.findById(messageId);
     if (!msg) throw new NotFoundException('Message not found');
-    await this.assertParticipant(msg.conversationId, userId);
+    await this.assertParticipant(msg.conversationId.toString(), userId);
 
     const now = new Date();
-    await this.prisma.$transaction([
-      this.prisma.messageReadReceipt.upsert({
-        where: { messageId_userId: { messageId, userId } },
-        create: { messageId, userId, deliveredAt: now, readAt: now },
-        update: { readAt: now },
-      }),
-      this.prisma.conversationMember.update({
-        where: { conversationId_userId: { conversationId: msg.conversationId, userId } },
-        data: { lastReadAt: now },
-      }),
-      ...(msg.senderId !== userId
-        ? [
-            this.prisma.message.update({
-              where: { id: messageId },
-              data: { deliveryStatus: MessageDeliveryStatus.READ },
-            }),
-          ]
-        : []),
-    ]);
+    const uid = new Types.ObjectId(userId);
+    const existing = msg.readReceipts.find((r) => r.userId.toString() === userId);
+    if (existing) {
+      existing.readAt = now;
+      if (!existing.deliveredAt) existing.deliveredAt = now;
+    } else {
+      msg.readReceipts.push({ userId: uid, deliveredAt: now, readAt: now });
+    }
+    if (msg.senderId.toString() !== userId) {
+      msg.deliveryStatus = MessageDeliveryStatus.READ;
+    }
+    await msg.save();
+
+    await this.conversationModel.updateOne(
+      { _id: msg.conversationId, 'participants.userId': uid },
+      { $set: { 'participants.$.lastReadAt': now } },
+    );
 
     return { messageId, readAt: now };
   }
-
-  // ─── Blocking & Reporting ───────────────────────────────────────────────────
 
   async blockUser(blockerId: string, blockedId: string, reason?: string) {
     if (blockerId === blockedId) {
       throw new BadRequestException('Cannot block yourself');
     }
-    return this.prisma.chatBlock.upsert({
-      where: { blockerId_blockedId: { blockerId, blockedId } },
-      create: { blockerId, blockedId, reason },
-      update: { reason },
-    });
+    return this.chatBlockModel.findOneAndUpdate(
+      { blockerId, blockedId },
+      { $set: { reason: reason ?? null }, $setOnInsert: { blockerId, blockedId } },
+      { upsert: true, new: true },
+    );
   }
 
   async unblockUser(blockerId: string, blockedId: string) {
-    await this.prisma.chatBlock.deleteMany({
-      where: { blockerId, blockedId },
-    });
+    await this.chatBlockModel.deleteMany({ blockerId, blockedId });
     return { message: 'User unblocked' };
   }
 
   async listBlockedUsers(userId: string) {
-    return this.prisma.chatBlock.findMany({
-      where: { blockerId: userId },
-      include: { blocked: { select: USER_PUBLIC_SELECT } },
-      orderBy: { createdAt: 'desc' },
-    });
+    const blocks = await this.chatBlockModel
+      .find({ blockerId: userId })
+      .populate('blockedId', 'email profile')
+      .sort({ createdAt: -1 })
+      .lean();
+    return blocks.map((b: any) => ({
+      ...b,
+      id: b._id.toString(),
+      blocked: this.formatPublicUser(b.blockedId),
+    }));
   }
 
   async createReport(reporterId: string, dto: CreateChatReportDto) {
@@ -453,34 +565,43 @@ export class ChatService {
       throw new BadRequestException('groupId is required for GROUP report');
     }
 
-    return this.prisma.chatReport.create({
-      data: {
-        reporterId,
-        targetType: dto.targetType,
-        reportedUserId: dto.reportedUserId,
-        messageId: dto.messageId,
-        groupMessageId: dto.groupMessageId,
-        groupId: dto.groupId,
-        reason: dto.reason,
-        details: dto.details,
-      },
+    const report = await this.chatReportModel.create({
+      reporterId,
+      targetType: dto.targetType,
+      reportedUserId: dto.reportedUserId ?? null,
+      messageId: dto.messageId ?? null,
+      groupMessageId: dto.groupMessageId ?? null,
+      groupId: dto.groupId ?? null,
+      reason: dto.reason,
+      details: dto.details ?? null,
     });
+    return report.toJSON();
   }
-
-  // ─── Secure Private Attachments ─────────────────────────────────────────────
 
   private verifyFileSignature(buffer: Buffer, ext: string): boolean {
     if (!buffer || buffer.length === 0) return false;
-
-    // Reject Windows PE / ELF / Mach-O executables immediately
-    if (buffer.length >= 2 && buffer[0] === 0x4d && buffer[1] === 0x5a) return false; // MZ (.exe/.dll)
-    if (buffer.length >= 4 && buffer[0] === 0x7f && buffer[1] === 0x45 && buffer[2] === 0x4c && buffer[3] === 0x46) return false; // ELF
+    if (buffer.length >= 2 && buffer[0] === 0x4d && buffer[1] === 0x5a) return false;
+    if (
+      buffer.length >= 4 &&
+      buffer[0] === 0x7f &&
+      buffer[1] === 0x45 &&
+      buffer[2] === 0x4c &&
+      buffer[3] === 0x46
+    ) {
+      return false;
+    }
 
     if (ext === '.jpg' || ext === '.jpeg') {
       return buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
     }
     if (ext === '.png') {
-      return buffer.length >= 4 && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47;
+      return (
+        buffer.length >= 4 &&
+        buffer[0] === 0x89 &&
+        buffer[1] === 0x50 &&
+        buffer[2] === 0x4e &&
+        buffer[3] === 0x47
+      );
     }
     if (ext === '.webp') {
       return (
@@ -493,11 +614,9 @@ export class ChatService {
       return buffer.length >= 4 && buffer.subarray(0, 4).toString('ascii') === '%PDF';
     }
     if (ext === '.docx') {
-      return buffer.length >= 2 && buffer[0] === 0x50 && buffer[1] === 0x4b; // PK zip header
+      return buffer.length >= 2 && buffer[0] === 0x50 && buffer[1] === 0x4b;
     }
-    if (ext === '.txt') {
-      return true;
-    }
+    if (ext === '.txt') return true;
     return false;
   }
 
@@ -518,59 +637,62 @@ export class ChatService {
     const isImage = file.mimetype.startsWith('image/');
     const maxBytes = isImage ? MAX_IMAGE_BYTES : MAX_DOC_BYTES;
     if (file.size > maxBytes) {
-      throw new BadRequestException(`File exceeds maximum allowed size (${maxBytes / (1024 * 1024)}MB)`);
+      throw new BadRequestException(
+        `File exceeds maximum allowed size (${maxBytes / (1024 * 1024)}MB)`,
+      );
     }
 
     const storedKey = await this.storage.uploadFile(file, 'chat-attachments');
 
-    return this.prisma.messageAttachment.create({
-      data: {
-        uploaderId: userId,
-        fileName: path.basename(file.originalname),
-        storedKey,
-        mimeType: file.mimetype,
-        fileSize: file.size,
-      },
+    const created = await this.attachmentModel.create({
+      uploaderId: userId,
+      fileName: path.basename(file.originalname),
+      storedKey,
+      mimeType: file.mimetype,
+      fileSize: file.size,
     });
+    return created.toJSON();
   }
 
-  async getAuthorizedAttachment(attachmentId: string, userId: string) {
-    const attachment = await this.prisma.messageAttachment.findUnique({
-      where: { id: attachmentId },
-      include: {
-        message: { select: { conversationId: true } },
-        groupMessage: { select: { groupId: true } },
-      },
-    });
+  async getAuthorizedAttachment(
+    attachmentId: string,
+    userId: string,
+  ): Promise<{
+    attachment: { id: string; fileName: string; mimeType: string; [key: string]: unknown };
+    fullPath: string;
+  }> {
+    const attachment = await this.attachmentModel
+      .findById(attachmentId)
+      .populate<{ messageId: { conversationId: Types.ObjectId } | null }>('messageId', 'conversationId')
+      .populate<{ groupMessageId: { groupId: Types.ObjectId } | null }>('groupMessageId', 'groupId')
+      .lean();
 
     if (!attachment) {
       throw new NotFoundException('Attachment not found');
     }
 
-    let authorized = attachment.uploaderId === userId;
+    let authorized = attachment.uploaderId.toString() === userId;
 
-    if (!authorized && attachment.message?.conversationId) {
-      const member = await this.prisma.conversationMember.findUnique({
-        where: {
-          conversationId_userId: {
-            conversationId: attachment.message.conversationId,
-            userId,
-          },
-        },
-      });
-      authorized = Boolean(member);
+    if (!authorized && attachment.messageId?.conversationId) {
+      const conv = await this.conversationModel
+        .findOne({
+          _id: attachment.messageId.conversationId,
+          'participants.userId': new Types.ObjectId(userId),
+        })
+        .lean();
+      authorized = Boolean(conv);
     }
 
-    if (!authorized && attachment.groupMessage?.groupId) {
-      const groupMember = await this.prisma.groupMember.findUnique({
-        where: {
-          groupId_userId: {
-            groupId: attachment.groupMessage.groupId,
-            userId,
-          },
-        },
-      });
-      authorized = Boolean(groupMember && groupMember.status !== 'BANNED' && groupMember.status !== 'LEFT');
+    if (!authorized && attachment.groupMessageId?.groupId) {
+      const groupMember = await this.groupMemberModel
+        .findOne({
+          groupId: attachment.groupMessageId.groupId,
+          userId,
+        })
+        .lean();
+      authorized = Boolean(
+        groupMember && groupMember.status !== 'BANNED' && groupMember.status !== 'LEFT',
+      );
     }
 
     if (!authorized) {
@@ -584,6 +706,9 @@ export class ChatService {
       throw new NotFoundException('Attachment file not found on storage');
     }
 
-    return { attachment, fullPath };
+    return {
+      attachment: { ...attachment, id: attachment._id.toString() },
+      fullPath,
+    };
   }
 }

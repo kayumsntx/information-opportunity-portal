@@ -10,7 +10,7 @@ import {
   IsIn,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
-import { ContentType } from '../../generated/prisma/enums.js';
+import { ContentType } from '../../database/enums.js';
 
 export const SEARCH_SORT_OPTIONS = [
   'latest',

@@ -5,14 +5,14 @@ import {
   IsBoolean,
   IsInt,
   IsNumber,
-  IsUUID,
+  IsMongoId,
   Min,
   Max,
   MinLength,
   MaxLength,
 } from 'class-validator';
 import { Type } from 'class-transformer';
-import { ContentType, PaymentMethodType } from '../../generated/prisma/enums.js';
+import { ContentType, PaymentMethodType } from '../../database/enums.js';
 
 export class ConvertPointsDto {
   @Type(() => Number)
@@ -27,7 +27,7 @@ export class CreateWithdrawalDto {
   @Min(1)
   amount!: number;
 
-  @IsUUID()
+  @IsMongoId()
   paymentMethodId!: string;
 }
 
@@ -101,7 +101,7 @@ export class CreatePointRuleDto {
   contentType?: ContentType;
 
   @IsOptional()
-  @IsUUID()
+  @IsMongoId()
   categoryId?: string;
 
   @Type(() => Number)

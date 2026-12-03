@@ -1,22 +1,37 @@
 import {
-  Injectable,
-  Optional,
-  ForbiddenException,
-  NotFoundException,
   BadRequestException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+  Optional,
 } from '@nestjs/common';
-import { PrismaService } from '../database/prisma.service.js';
+import { InjectModel } from '@nestjs/mongoose';
+import { Types, type Model } from 'mongoose';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { WalletService } from '../wallet/wallet.service.js';
 import { PublicCacheService } from '../common/cache/public-cache.service.js';
-import type { Prisma } from '../generated/prisma/client.js';
 import {
-  PostStatus,
-  PostRevisionStatus,
   ApprovalAction,
   ContentType,
   NotificationType,
-} from '../generated/prisma/enums.js';
+  PostRevisionStatus,
+  PostStatus,
+} from '../database/enums.js';
+import {
+  AuthorProfile,
+  AuthorProfileDocument,
+  Category,
+  CategoryDocument,
+  Post,
+  PostApproval,
+  PostApprovalDocument,
+  PostDocument,
+  PostRevision,
+  PostRevisionDocument,
+  Tag,
+  TagDocument,
+} from '../database/schemas/content.schema.js';
+import { AuditLog, AuditLogDocument } from '../database/schemas/auth.schema.js';
 import { CreatePostDto } from './dto/create-post.dto.js';
 import { UpdatePostDto } from './dto/update-post.dto.js';
 import { SubmitPostDto } from './dto/submit-post.dto.js';
@@ -25,22 +40,29 @@ import { RejectPostDto } from './dto/reject-post.dto.js';
 import { RequestChangesDto } from './dto/request-changes.dto.js';
 import { PostQueryDto } from './dto/post-query.dto.js';
 
-const POST_INCLUDE = {
-  author: { select: { id: true, email: true, username: true } },
-  postCategories: { include: { category: { select: { id: true, name: true, slug: true } } } },
-  postTags: { include: { tag: { select: { id: true, name: true, slug: true } } } },
-};
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 @Injectable()
 export class PostsService {
   constructor(
-    private readonly prisma: PrismaService,
+    @InjectModel(Post.name) private readonly postModel: Model<PostDocument>,
+    @InjectModel(Category.name)
+    private readonly categoryModel: Model<CategoryDocument>,
+    @InjectModel(AuthorProfile.name)
+    private readonly authorProfileModel: Model<AuthorProfileDocument>,
+    @InjectModel(Tag.name) private readonly tagModel: Model<TagDocument>,
+    @InjectModel(PostRevision.name)
+    private readonly postRevisionModel: Model<PostRevisionDocument>,
+    @InjectModel(PostApproval.name)
+    private readonly postApprovalModel: Model<PostApprovalDocument>,
+    @InjectModel(AuditLog.name)
+    private readonly auditLogModel: Model<AuditLogDocument>,
     @Optional() private readonly notifications?: NotificationsService,
     @Optional() private readonly walletService?: WalletService,
     @Optional() private readonly publicCache?: PublicCacheService,
   ) {}
-
-  // ─── Slug helpers ───────────────────────────────────────────────────────────
 
   private slugify(text: string): string {
     return text
@@ -52,126 +74,166 @@ export class PostsService {
   }
 
   private async uniqueSlug(base: string, excludeId?: string): Promise<string> {
-    let slug = this.slugify(base);
+    const slug = this.slugify(base);
     let counter = 0;
     while (true) {
       const candidate = counter === 0 ? slug : `${slug}-${counter}`;
-      const existing = await this.prisma.post.findUnique({ where: { slug: candidate } });
-      if (!existing || existing.id === excludeId) return candidate;
+      const existing = await this.postModel
+        .findOne({ slug: candidate })
+        .select('_id')
+        .lean();
+      if (!existing || existing._id.toString() === excludeId) return candidate;
       counter++;
     }
   }
 
-  // ─── Authorization helpers ──────────────────────────────────────────────────
+  private formatPost(post: any) {
+    if (!post) return null;
+    const id = post._id?.toString ? post._id.toString() : post.id;
+    const authorDoc = post.authorId && post.authorId._id ? post.authorId : null;
+    const categories = (post.categoryIds || []) as any[];
 
-  async assertAuthorOwnsPost(postId: string, userId: string): Promise<void> {
-    const post = await this.prisma.post.findUnique({ where: { id: postId } });
-    if (!post) throw new NotFoundException('Post not found');
-    if (post.authorId !== userId) throw new ForbiddenException('You do not own this post');
+    return {
+      ...post,
+      id,
+      authorId: authorDoc ? authorDoc._id.toString() : String(post.authorId),
+      author: authorDoc
+        ? {
+            id: authorDoc._id.toString(),
+            email: authorDoc.email,
+            username: authorDoc.profile?.displayName ?? authorDoc.email,
+          }
+        : undefined,
+      postCategories: categories.map((c, idx) => ({
+        isPrimary: idx === 0,
+        categoryId: c._id ? c._id.toString() : String(c),
+        category: c._id
+          ? { id: c._id.toString(), name: c.name, slug: c.slug }
+          : undefined,
+      })),
+      postTags: (post.tags || []).map((t: string) => ({
+        tag: { id: t, name: t, slug: this.slugify(t) },
+      })),
+    };
   }
 
-  async assertAuthorCanPostInCategory(userId: string, categoryId: string): Promise<void> {
-    const assignment = await this.prisma.categoryAuthor.findFirst({
-      where: { authorProfile: { userId }, categoryId, isActive: true },
-    });
-    if (!assignment) {
+  async assertAuthorOwnsPost(postId: string, userId: string): Promise<void> {
+    const post = await this.postModel.findById(postId).select('authorId').lean();
+    if (!post) throw new NotFoundException('Post not found');
+    if (post.authorId.toString() !== userId) {
+      throw new ForbiddenException('You do not own this post');
+    }
+  }
+
+  async assertAuthorCanPostInCategory(
+    userId: string,
+    categoryId: string,
+  ): Promise<void> {
+    const profile = await this.authorProfileModel.findOne({ userId }).lean();
+    const assigned =
+      profile &&
+      profile.assignedCategoryIds.some((id) => id.toString() === categoryId);
+    if (!assigned) {
       throw new ForbiddenException(`You are not assigned to category ${categoryId}`);
     }
   }
 
-  // ─── Tag helpers ─────────────────────────────────────────────────────────────
-
-  private async upsertTags(tags: string[]): Promise<{ id: string }[]> {
-    const result: { id: string }[] = [];
+  private async upsertTags(tags: string[]): Promise<string[]> {
+    const names: string[] = [];
     for (const name of tags) {
-      const slug = this.slugify(name);
-      const tag = await this.prisma.tag.upsert({
-        where: { slug },
-        create: { name: name.trim(), slug },
-        update: {},
-      });
-      result.push({ id: tag.id });
+      const clean = name.trim();
+      if (!clean) continue;
+      const slug = this.slugify(clean);
+      await this.tagModel.findOneAndUpdate(
+        { slug },
+        { $setOnInsert: { name: clean, slug } },
+        { upsert: true },
+      );
+      names.push(clean);
     }
-    return result;
+    return names;
   }
 
-  // ─── Category helpers ─────────────────────────────────────────────────────────
-
-  private async buildCategoryConnects(
+  private async validateCategoryIds(
     categoryIds: string[],
     userId?: string,
-  ): Promise<{ categoryId: string; isPrimary: boolean }[]> {
+  ): Promise<Types.ObjectId[]> {
     if (!categoryIds || categoryIds.length === 0) {
       throw new BadRequestException('At least one category is required');
     }
-    const connects: { categoryId: string; isPrimary: boolean }[] = [];
-    for (let i = 0; i < categoryIds.length; i++) {
-      const catId = categoryIds[i];
-      const cat = await this.prisma.category.findUnique({ where: { id: catId } });
+    const result: Types.ObjectId[] = [];
+    for (const catId of categoryIds) {
+      const cat = await this.categoryModel.findById(catId).lean();
       if (!cat || !cat.isActive) {
         throw new BadRequestException(`Category ${catId} not found or inactive`);
       }
       if (userId) {
         await this.assertAuthorCanPostInCategory(userId, catId);
       }
-      connects.push({ categoryId: catId, isPrimary: i === 0 });
+      result.push(cat._id as Types.ObjectId);
     }
-    return connects;
+    return result;
   }
 
   // ─── AUTHOR METHODS ──────────────────────────────────────────────────────────
 
   async createDraft(dto: CreatePostDto, userId: string) {
     const slug = await this.uniqueSlug(dto.slug || dto.title);
-    const categoryConnects = await this.buildCategoryConnects(dto.categoryIds, userId);
+    const categoryIds = await this.validateCategoryIds(dto.categoryIds, userId);
+    const tags = dto.tags && dto.tags.length > 0 ? await this.upsertTags(dto.tags) : [];
 
-    const tagIds = dto.tags && dto.tags.length > 0 ? await this.upsertTags(dto.tags) : [];
-
-    const post = await this.prisma.post.create({
-      data: {
-        title: dto.title,
-        slug,
-        excerpt: dto.excerpt,
-        content: dto.content,
-        featuredImage: dto.featuredImage,
-        contentType: dto.contentType,
-        language: dto.language ?? 'en',
-        status: PostStatus.DRAFT,
-        isFeatured: dto.isFeatured ?? false,
-        seoTitle: dto.seoTitle,
-        seoDescription: dto.seoDescription,
-        canonicalUrl: dto.canonicalUrl,
-        focusKeyword: dto.focusKeyword,
-        ogImage: dto.ogImage,
-        imageAlt: dto.imageAlt,
-        additionalImages: dto.additionalImages ? (dto.additionalImages as Prisma.InputJsonValue) : undefined,
-        attachments: dto.attachments ? (dto.attachments as Prisma.InputJsonValue) : undefined,
-        sourceName: dto.sourceName,
-        sourceUrl: dto.sourceUrl,
-        sourcePublicationDate: dto.sourcePublicationDate ? new Date(dto.sourcePublicationDate) : undefined,
-        lastVerifiedDate: dto.lastVerifiedDate ? new Date(dto.lastVerifiedDate) : undefined,
-        country: dto.country,
-        organization: dto.organization,
-        applicationDeadline: dto.applicationDeadline ? new Date(dto.applicationDeadline) : undefined,
-        authorId: userId,
-        postCategories: { create: categoryConnects },
-        postTags: tagIds.length > 0 ? { create: tagIds.map((t) => ({ tagId: t.id })) } : undefined,
-      },
-      include: POST_INCLUDE,
+    const created = await this.postModel.create({
+      title: dto.title,
+      slug,
+      excerpt: dto.excerpt ?? null,
+      content: dto.content,
+      featuredImage: dto.featuredImage ?? null,
+      contentType: dto.contentType,
+      language: dto.language ?? 'en',
+      status: PostStatus.DRAFT,
+      isFeatured: dto.isFeatured ?? false,
+      seoTitle: dto.seoTitle ?? null,
+      seoDescription: dto.seoDescription ?? null,
+      canonicalUrl: dto.canonicalUrl ?? null,
+      focusKeyword: dto.focusKeyword ?? null,
+      ogImage: dto.ogImage ?? null,
+      imageAlt: dto.imageAlt ?? null,
+      additionalImages: dto.additionalImages ?? null,
+      attachments: dto.attachments ?? null,
+      sourceName: dto.sourceName ?? null,
+      sourceUrl: dto.sourceUrl ?? null,
+      sourcePublicationDate: dto.sourcePublicationDate
+        ? new Date(dto.sourcePublicationDate)
+        : null,
+      lastVerifiedDate: dto.lastVerifiedDate
+        ? new Date(dto.lastVerifiedDate)
+        : null,
+      country: dto.country ?? null,
+      organization: dto.organization ?? null,
+      applicationDeadline: dto.applicationDeadline
+        ? new Date(dto.applicationDeadline)
+        : null,
+      authorId: userId,
+      categoryIds,
+      tags,
     });
 
-    await this.prisma.auditLog.create({
-      data: {
-        userId,
-        action: 'POST_CREATED',
-        entityType: 'Post',
-        entityId: post.id,
-        description: `Post created: ${post.title}`,
-        metadata: { title: post.title, status: post.status },
-      },
+    await this.auditLogModel.create({
+      userId,
+      action: 'POST_CREATED',
+      entityType: 'Post',
+      entityId: created._id.toString(),
+      description: `Post created: ${created.title}`,
+      metadata: { title: created.title, status: created.status },
     });
 
-    return post;
+    const populated = await this.postModel
+      .findById(created._id)
+      .populate('authorId', 'email profile')
+      .populate('categoryIds', 'name slug')
+      .lean();
+
+    return this.formatPost(populated);
   }
 
   async findAuthorPosts(userId: string, query: PostQueryDto) {
@@ -179,35 +241,70 @@ export class PostsService {
     const limit = query.limit ?? 20;
     const skip = (page - 1) * limit;
 
-    const where = {
-      authorId: userId,
-      ...(query.status ? { status: query.status } : {}),
-      ...(query.contentType ? { contentType: query.contentType } : {}),
-      ...(query.search ? { title: { contains: query.search, mode: 'insensitive' as const } } : {}),
-    };
+    const filter: Record<string, unknown> = { authorId: userId };
+    if (query.status) filter.status = query.status;
+    if (query.contentType) filter.contentType = query.contentType;
+    if (query.search) {
+      filter.title = new RegExp(escapeRegex(query.search), 'i');
+    }
 
-    const [data, total] = await Promise.all([
-      this.prisma.post.findMany({ where, skip, take: limit, include: POST_INCLUDE, orderBy: { updatedAt: 'desc' } }),
-      this.prisma.post.count({ where }),
+    const [rows, total] = await Promise.all([
+      this.postModel
+        .find(filter)
+        .populate('authorId', 'email profile')
+        .populate('categoryIds', 'name slug')
+        .sort({ updatedAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      this.postModel.countDocuments(filter),
     ]);
 
-    return { data, total, page, limit, totalPages: Math.ceil(total / limit) };
+    return {
+      data: rows.map((r) => this.formatPost(r)),
+      total,
+      page,
+      limit,
+      totalPages: Math.ceil(total / limit),
+    };
   }
 
   async findAuthorPostById(postId: string, userId: string) {
     await this.assertAuthorOwnsPost(postId, userId);
-    return this.prisma.post.findUnique({
-      where: { id: postId },
-      include: { ...POST_INCLUDE, revisions: { orderBy: { revisionNumber: 'desc' } }, approvals: { orderBy: { createdAt: 'desc' } } },
-    });
+    const [post, revisions, approvals] = await Promise.all([
+      this.postModel
+        .findById(postId)
+        .populate('authorId', 'email profile')
+        .populate('categoryIds', 'name slug')
+        .lean(),
+      this.postRevisionModel
+        .find({ postId })
+        .sort({ revisionNumber: -1 })
+        .lean(),
+      this.postApprovalModel
+        .find({ postId })
+        .sort({ createdAt: -1 })
+        .lean(),
+    ]);
+
+    return {
+      ...this.formatPost(post),
+      revisions: revisions.map((r) => ({ ...r, id: r._id.toString() })),
+      approvals: approvals.map((a) => ({ ...a, id: a._id.toString() })),
+    };
   }
 
   async updateDraft(postId: string, dto: UpdatePostDto, userId: string) {
     await this.assertAuthorOwnsPost(postId, userId);
-    const post = await this.prisma.post.findUnique({ where: { id: postId } });
+    const post = await this.postModel.findById(postId);
     if (!post) throw new NotFoundException('Post not found');
-    if (post.status === PostStatus.PENDING || post.status === PostStatus.PUBLISHED) {
-      throw new BadRequestException(`Cannot edit a post with status ${post.status}`);
+    if (
+      post.status === PostStatus.PENDING ||
+      post.status === PostStatus.PUBLISHED
+    ) {
+      throw new BadRequestException(
+        `Cannot edit a post with status ${post.status}`,
+      );
     }
 
     let slug = post.slug;
@@ -217,77 +314,74 @@ export class PostsService {
       slug = await this.uniqueSlug(dto.title, postId);
     }
 
-    const categoryConnects = dto.categoryIds
-      ? await this.buildCategoryConnects(dto.categoryIds, userId)
-      : null;
+    const categoryIds = dto.categoryIds
+      ? await this.validateCategoryIds(dto.categoryIds, userId)
+      : undefined;
+    const tags = dto.tags ? await this.upsertTags(dto.tags) : undefined;
 
-    const tagIds = dto.tags ? await this.upsertTags(dto.tags) : null;
+    const updated = await this.postModel
+      .findByIdAndUpdate(
+        postId,
+        {
+          $set: {
+            ...(dto.title !== undefined && { title: dto.title }),
+            slug,
+            ...(dto.excerpt !== undefined && { excerpt: dto.excerpt }),
+            ...(dto.content !== undefined && { content: dto.content }),
+            ...(dto.featuredImage !== undefined && { featuredImage: dto.featuredImage }),
+            ...(dto.contentType !== undefined && { contentType: dto.contentType }),
+            ...(dto.language !== undefined && { language: dto.language }),
+            ...(dto.seoTitle !== undefined && { seoTitle: dto.seoTitle }),
+            ...(dto.seoDescription !== undefined && { seoDescription: dto.seoDescription }),
+            ...(dto.canonicalUrl !== undefined && { canonicalUrl: dto.canonicalUrl }),
+            ...(dto.focusKeyword !== undefined && { focusKeyword: dto.focusKeyword }),
+            ...(dto.ogImage !== undefined && { ogImage: dto.ogImage }),
+            ...(dto.imageAlt !== undefined && { imageAlt: dto.imageAlt }),
+            ...(dto.additionalImages !== undefined && { additionalImages: dto.additionalImages }),
+            ...(dto.attachments !== undefined && { attachments: dto.attachments }),
+            ...(dto.sourceName !== undefined && { sourceName: dto.sourceName }),
+            ...(dto.sourceUrl !== undefined && { sourceUrl: dto.sourceUrl }),
+            ...(dto.sourcePublicationDate !== undefined && {
+              sourcePublicationDate: new Date(dto.sourcePublicationDate),
+            }),
+            ...(dto.lastVerifiedDate !== undefined && {
+              lastVerifiedDate: new Date(dto.lastVerifiedDate),
+            }),
+            ...(dto.country !== undefined && { country: dto.country }),
+            ...(dto.organization !== undefined && { organization: dto.organization }),
+            ...(dto.applicationDeadline !== undefined && {
+              applicationDeadline: new Date(dto.applicationDeadline),
+            }),
+            ...(categoryIds ? { categoryIds } : {}),
+            ...(tags ? { tags } : {}),
+          },
+        },
+        { new: true },
+      )
+      .populate('authorId', 'email profile')
+      .populate('categoryIds', 'name slug')
+      .lean();
 
-    return this.prisma.post.update({
-      where: { id: postId },
-      data: {
-        title: dto.title,
-        slug,
-        excerpt: dto.excerpt,
-        content: dto.content,
-        featuredImage: dto.featuredImage,
-        contentType: dto.contentType,
-        language: dto.language,
-        seoTitle: dto.seoTitle,
-        seoDescription: dto.seoDescription,
-        canonicalUrl: dto.canonicalUrl,
-        focusKeyword: dto.focusKeyword,
-        ogImage: dto.ogImage,
-        imageAlt: dto.imageAlt,
-        additionalImages: dto.additionalImages ? (dto.additionalImages as Prisma.InputJsonValue) : undefined,
-        attachments: dto.attachments ? (dto.attachments as Prisma.InputJsonValue) : undefined,
-        sourceName: dto.sourceName,
-        sourceUrl: dto.sourceUrl,
-        sourcePublicationDate: dto.sourcePublicationDate ? new Date(dto.sourcePublicationDate) : undefined,
-        lastVerifiedDate: dto.lastVerifiedDate ? new Date(dto.lastVerifiedDate) : undefined,
-        country: dto.country,
-        organization: dto.organization,
-        applicationDeadline: dto.applicationDeadline ? new Date(dto.applicationDeadline) : undefined,
-        ...(categoryConnects
-          ? {
-              postCategories: {
-                deleteMany: {},
-                create: categoryConnects,
-              },
-            }
-          : {}),
-        ...(tagIds
-          ? {
-              postTags: {
-                deleteMany: {},
-                create: tagIds.map((t) => ({ tagId: t.id })),
-              },
-            }
-          : {}),
-      },
-      include: POST_INCLUDE,
-    });
+    return this.formatPost(updated);
   }
 
   async deleteDraft(postId: string, userId: string) {
     await this.assertAuthorOwnsPost(postId, userId);
-    const post = await this.prisma.post.findUnique({ where: { id: postId } });
+    const post = await this.postModel.findById(postId);
     if (!post) throw new NotFoundException('Post not found');
     if (post.status !== PostStatus.DRAFT) {
       throw new BadRequestException('Only DRAFT posts can be deleted');
     }
 
-    await this.prisma.post.delete({ where: { id: postId } });
+    await this.postModel.deleteOne({ _id: post._id });
 
-    await this.prisma.auditLog.create({
-      data: {
-        userId,
-        action: 'POST_DELETED',
-        entityType: 'Post',
-        entityId: postId,
-        description: `Post deleted: ${post.title}`,
-        metadata: { title: post.title },
-      },
+    await this.auditLogModel.create({
+      userId,
+      action: 'POST_DELETED',
+      entityType: 'Post',
+      entityId: postId,
+      description: `Post deleted: ${post.title}`,
+      metadata: { title: post.title },
     });
 
     return { message: 'Post deleted successfully' };
@@ -295,68 +389,69 @@ export class PostsService {
 
   async submitForReview(postId: string, userId: string, dto: SubmitPostDto) {
     await this.assertAuthorOwnsPost(postId, userId);
-    const post = await this.prisma.post.findUnique({
-      where: { id: postId },
-      include: { postCategories: true, postTags: true },
-    });
+    const post = await this.postModel.findById(postId);
     if (!post) throw new NotFoundException('Post not found');
-    if (post.status !== PostStatus.DRAFT && post.status !== PostStatus.REJECTED) {
-      throw new BadRequestException(`Cannot submit a post with status ${post.status}`);
+    if (
+      post.status !== PostStatus.DRAFT &&
+      post.status !== PostStatus.REJECTED
+    ) {
+      throw new BadRequestException(
+        `Cannot submit a post with status ${post.status}`,
+      );
     }
 
-    // Count existing revisions to determine next revision number
-    const revisionCount = await this.prisma.postRevision.count({ where: { postId } });
+    const revisionCount = await this.postRevisionModel.countDocuments({ postId });
 
-    const revision = await this.prisma.postRevision.create({
-      data: {
+    const revision = await this.postRevisionModel.create({
+      postId,
+      revisionNumber: revisionCount + 1,
+      title: post.title,
+      slug: post.slug,
+      excerpt: post.excerpt,
+      content: post.content,
+      featuredImage: post.featuredImage,
+      seoTitle: post.seoTitle,
+      seoDescription: post.seoDescription,
+      contentType: post.contentType as ContentType,
+      language: post.language,
+      canonicalUrl: post.canonicalUrl,
+      additionalImages: post.additionalImages,
+      attachments: post.attachments,
+      sourceName: post.sourceName,
+      sourceUrl: post.sourceUrl,
+      sourcePublicationDate: post.sourcePublicationDate,
+      lastVerifiedDate: post.lastVerifiedDate,
+      authorId: userId,
+      status: PostRevisionStatus.PENDING_REVIEW,
+      changeLog: dto.changeLog ?? null,
+      categoriesSnapshot: post.categoryIds,
+      tagsSnapshot: post.tags,
+    });
+
+    const updatedPost = await this.postModel
+      .findByIdAndUpdate(
         postId,
-        revisionNumber: revisionCount + 1,
-        title: post.title,
-        slug: post.slug,
-        excerpt: post.excerpt,
-        content: post.content,
-        featuredImage: post.featuredImage,
-        seoTitle: post.seoTitle,
-        seoDescription: post.seoDescription,
-        contentType: post.contentType as ContentType,
-        language: post.language,
-        canonicalUrl: post.canonicalUrl,
-        additionalImages: post.additionalImages ? (post.additionalImages as Prisma.InputJsonValue) : undefined,
-        attachments: post.attachments ? (post.attachments as Prisma.InputJsonValue) : undefined,
-        sourceName: post.sourceName,
-        sourceUrl: post.sourceUrl,
-        sourcePublicationDate: post.sourcePublicationDate ?? undefined,
-        lastVerifiedDate: post.lastVerifiedDate ?? undefined,
-        authorId: userId,
-        status: PostRevisionStatus.PENDING_REVIEW,
-        changeLog: dto.changeLog,
-        categoriesSnapshot: post.postCategories as unknown as Prisma.InputJsonValue,
-        tagsSnapshot: post.postTags as unknown as Prisma.InputJsonValue,
-      },
+        { $set: { status: PostStatus.PENDING, hasPendingRevision: true } },
+        { new: true },
+      )
+      .lean();
+
+    await this.postApprovalModel.create({
+      postId,
+      revisionId: revision._id,
+      reviewerId: userId,
+      action: ApprovalAction.SUBMITTED,
     });
 
-    const updatedPost = await this.prisma.post.update({
-      where: { id: postId },
-      data: { status: PostStatus.PENDING, hasPendingRevision: true },
-    });
-
-    await this.prisma.postApproval.create({
-      data: {
-        postId,
-        revisionId: revision.id,
-        reviewerId: userId,
-        action: ApprovalAction.SUBMITTED,
-      },
-    });
-
-    await this.prisma.auditLog.create({
-      data: {
-        userId,
-        action: 'POST_SUBMITTED',
-        entityType: 'Post',
-        entityId: postId,
-        description: `Post submitted for review`,
-        metadata: { status: updatedPost.status, revisionId: revision.id },
+    await this.auditLogModel.create({
+      userId,
+      action: 'POST_SUBMITTED',
+      entityType: 'Post',
+      entityId: postId,
+      description: 'Post submitted for review',
+      metadata: {
+        status: updatedPost?.status,
+        revisionId: revision._id.toString(),
       },
     });
 
@@ -366,31 +461,46 @@ export class PostsService {
         revisionCount > 0
           ? NotificationType.POST_REVISION_SUBMITTED
           : NotificationType.POST_SUBMITTED,
-      title: revisionCount > 0 ? 'Post Revision Submitted' : 'New Post Submitted for Approval',
+      title:
+        revisionCount > 0
+          ? 'Post Revision Submitted'
+          : 'New Post Submitted for Approval',
       body: `"${post.title}" has been submitted for editorial review.`,
       entityType: 'Post',
       entityId: postId,
       actionUrl: `/admin/posts/${postId}/edit`,
     });
 
-    return updatedPost;
+    return { ...updatedPost, id: updatedPost?._id.toString() };
   }
 
   async getAuthorRevisions(postId: string, userId: string) {
     await this.assertAuthorOwnsPost(postId, userId);
-    return this.prisma.postRevision.findMany({
-      where: { postId },
-      orderBy: { revisionNumber: 'desc' },
-    });
+    const revs = await this.postRevisionModel
+      .find({ postId })
+      .sort({ revisionNumber: -1 })
+      .lean();
+    return revs.map((r) => ({ ...r, id: r._id.toString() }));
   }
 
   async getAuthorApprovals(postId: string, userId: string) {
     await this.assertAuthorOwnsPost(postId, userId);
-    return this.prisma.postApproval.findMany({
-      where: { postId },
-      include: { reviewer: { select: { id: true, email: true, username: true } } },
-      orderBy: { createdAt: 'desc' },
-    });
+    const approvals = await this.postApprovalModel
+      .find({ postId })
+      .populate('reviewerId', 'email profile')
+      .sort({ createdAt: -1 })
+      .lean();
+    return approvals.map((a: any) => ({
+      ...a,
+      id: a._id.toString(),
+      reviewer: a.reviewerId?._id
+        ? {
+            id: a.reviewerId._id.toString(),
+            email: a.reviewerId.email,
+            username: a.reviewerId.profile?.displayName ?? a.reviewerId.email,
+          }
+        : undefined,
+    }));
   }
 
   // ─── ADMIN METHODS ───────────────────────────────────────────────────────────
@@ -400,52 +510,81 @@ export class PostsService {
     const limit = query.limit ?? 20;
     const skip = (page - 1) * limit;
 
-    const where = {
-      ...(query.status ? { status: query.status } : {}),
-      ...(query.contentType ? { contentType: query.contentType } : {}),
-      ...(query.authorId ? { authorId: query.authorId } : {}),
-      ...(query.language ? { language: query.language } : {}),
-      ...(query.isFeatured !== undefined ? { isFeatured: query.isFeatured } : {}),
-      ...(query.search ? { title: { contains: query.search, mode: 'insensitive' as const } } : {}),
-      ...(query.categoryId
-        ? { postCategories: { some: { categoryId: query.categoryId } } }
-        : {}),
-      ...(query.dateFrom || query.dateTo
-        ? {
-            createdAt: {
-              ...(query.dateFrom ? { gte: new Date(query.dateFrom) } : {}),
-              ...(query.dateTo ? { lte: new Date(query.dateTo) } : {}),
-            },
-          }
-        : {}),
-    };
+    const filter: Record<string, unknown> = {};
+    if (query.status) filter.status = query.status;
+    if (query.contentType) filter.contentType = query.contentType;
+    if (query.authorId) filter.authorId = query.authorId;
+    if (query.language) filter.language = query.language;
+    if (query.isFeatured !== undefined) filter.isFeatured = query.isFeatured;
+    if (query.search) filter.title = new RegExp(escapeRegex(query.search), 'i');
+    if (query.categoryId) filter.categoryIds = query.categoryId;
+    if (query.dateFrom || query.dateTo) {
+      filter.createdAt = {
+        ...(query.dateFrom ? { $gte: new Date(query.dateFrom) } : {}),
+        ...(query.dateTo ? { $lte: new Date(query.dateTo) } : {}),
+      };
+    }
 
-    const [data, total] = await Promise.all([
-      this.prisma.post.findMany({ where, skip, take: limit, include: POST_INCLUDE, orderBy: { updatedAt: 'desc' } }),
-      this.prisma.post.count({ where }),
+    const [rows, total] = await Promise.all([
+      this.postModel
+        .find(filter)
+        .populate('authorId', 'email profile')
+        .populate('categoryIds', 'name slug')
+        .sort({ updatedAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      this.postModel.countDocuments(filter),
     ]);
 
-    return { data, total, page, limit, totalPages: Math.ceil(total / limit) };
+    return {
+      data: rows.map((r) => this.formatPost(r)),
+      total,
+      page,
+      limit,
+      totalPages: Math.ceil(total / limit),
+    };
   }
 
   async adminFindById(id: string) {
-    const post = await this.prisma.post.findUnique({
-      where: { id },
-      include: {
-        ...POST_INCLUDE,
-        revisions: { orderBy: { revisionNumber: 'desc' } },
-        approvals: {
-          include: { reviewer: { select: { id: true, email: true, username: true } } },
-          orderBy: { createdAt: 'desc' },
-        },
-      },
-    });
+    const post = await this.postModel
+      .findById(id)
+      .populate('authorId', 'email profile')
+      .populate('categoryIds', 'name slug')
+      .lean();
     if (!post) throw new NotFoundException('Post not found');
-    return post;
+
+    const [revisions, approvals] = await Promise.all([
+      this.postRevisionModel
+        .find({ postId: id })
+        .sort({ revisionNumber: -1 })
+        .lean(),
+      this.postApprovalModel
+        .find({ postId: id })
+        .populate('reviewerId', 'email profile')
+        .sort({ createdAt: -1 })
+        .lean(),
+    ]);
+
+    return {
+      ...this.formatPost(post),
+      revisions: revisions.map((r) => ({ ...r, id: r._id.toString() })),
+      approvals: approvals.map((a: any) => ({
+        ...a,
+        id: a._id.toString(),
+        reviewer: a.reviewerId?._id
+          ? {
+              id: a.reviewerId._id.toString(),
+              email: a.reviewerId.email,
+              username: a.reviewerId.profile?.displayName ?? a.reviewerId.email,
+            }
+          : undefined,
+      })),
+    };
   }
 
   async adminUpdate(id: string, dto: UpdatePostDto, adminId: string) {
-    const post = await this.prisma.post.findUnique({ where: { id } });
+    const post = await this.postModel.findById(id);
     if (!post) throw new NotFoundException('Post not found');
 
     let slug = post.slug;
@@ -453,144 +592,161 @@ export class PostsService {
       slug = await this.uniqueSlug(dto.slug, id);
     }
 
-    const categoryConnects = dto.categoryIds
-      ? await this.buildCategoryConnects(dto.categoryIds)
-      : null;
+    const categoryIds = dto.categoryIds
+      ? await this.validateCategoryIds(dto.categoryIds)
+      : undefined;
+    const tags = dto.tags ? await this.upsertTags(dto.tags) : undefined;
 
-    const tagIds = dto.tags ? await this.upsertTags(dto.tags) : null;
-
-    // If the post is PUBLISHED and content fields change, create a revision
     const contentChanged =
       post.status === PostStatus.PUBLISHED &&
-      (dto.title !== undefined || dto.content !== undefined || dto.excerpt !== undefined);
+      (dto.title !== undefined ||
+        dto.content !== undefined ||
+        dto.excerpt !== undefined);
 
     if (contentChanged) {
-      const revisionCount = await this.prisma.postRevision.count({ where: { postId: id } });
-      await this.prisma.postRevision.create({
-        data: {
-          postId: id,
-          revisionNumber: revisionCount + 1,
-          title: post.title,
-          slug: post.slug,
-          excerpt: post.excerpt,
-          content: post.content,
-          featuredImage: post.featuredImage,
-          seoTitle: post.seoTitle,
-          seoDescription: post.seoDescription,
-          authorId: adminId,
-          status: PostRevisionStatus.PENDING_REVIEW,
-          changeLog: 'Admin edit of published post',
-        },
+      const revisionCount = await this.postRevisionModel.countDocuments({
+        postId: id,
+      });
+      await this.postRevisionModel.create({
+        postId: id,
+        revisionNumber: revisionCount + 1,
+        title: post.title,
+        slug: post.slug,
+        excerpt: post.excerpt,
+        content: post.content,
+        featuredImage: post.featuredImage,
+        seoTitle: post.seoTitle,
+        seoDescription: post.seoDescription,
+        authorId: adminId,
+        status: PostRevisionStatus.PENDING_REVIEW,
+        changeLog: 'Admin edit of published post',
       });
     }
 
-    return this.prisma.post.update({
-      where: { id },
-      data: {
-        title: dto.title,
-        slug,
-        excerpt: dto.excerpt,
-        content: dto.content,
-        featuredImage: dto.featuredImage,
-        contentType: dto.contentType,
-        language: dto.language,
-        isFeatured: dto.isFeatured,
-        seoTitle: dto.seoTitle,
-        seoDescription: dto.seoDescription,
-        canonicalUrl: dto.canonicalUrl,
-        focusKeyword: dto.focusKeyword,
-        ogImage: dto.ogImage,
-        imageAlt: dto.imageAlt,
-        additionalImages: dto.additionalImages ? (dto.additionalImages as Prisma.InputJsonValue) : undefined,
-        attachments: dto.attachments ? (dto.attachments as Prisma.InputJsonValue) : undefined,
-        sourceName: dto.sourceName,
-        sourceUrl: dto.sourceUrl,
-        sourcePublicationDate: dto.sourcePublicationDate ? new Date(dto.sourcePublicationDate) : undefined,
-        lastVerifiedDate: dto.lastVerifiedDate ? new Date(dto.lastVerifiedDate) : undefined,
-        country: dto.country,
-        organization: dto.organization,
-        applicationDeadline: dto.applicationDeadline ? new Date(dto.applicationDeadline) : undefined,
-        ...(categoryConnects
-          ? { postCategories: { deleteMany: {}, create: categoryConnects } }
-          : {}),
-        ...(tagIds
-          ? { postTags: { deleteMany: {}, create: tagIds.map((t) => ({ tagId: t.id })) } }
-          : {}),
-      },
-      include: POST_INCLUDE,
-    });
+    const updated = await this.postModel
+      .findByIdAndUpdate(
+        id,
+        {
+          $set: {
+            ...(dto.title !== undefined && { title: dto.title }),
+            slug,
+            ...(dto.excerpt !== undefined && { excerpt: dto.excerpt }),
+            ...(dto.content !== undefined && { content: dto.content }),
+            ...(dto.featuredImage !== undefined && { featuredImage: dto.featuredImage }),
+            ...(dto.contentType !== undefined && { contentType: dto.contentType }),
+            ...(dto.language !== undefined && { language: dto.language }),
+            ...(dto.isFeatured !== undefined && { isFeatured: dto.isFeatured }),
+            ...(dto.seoTitle !== undefined && { seoTitle: dto.seoTitle }),
+            ...(dto.seoDescription !== undefined && { seoDescription: dto.seoDescription }),
+            ...(dto.canonicalUrl !== undefined && { canonicalUrl: dto.canonicalUrl }),
+            ...(dto.focusKeyword !== undefined && { focusKeyword: dto.focusKeyword }),
+            ...(dto.ogImage !== undefined && { ogImage: dto.ogImage }),
+            ...(dto.imageAlt !== undefined && { imageAlt: dto.imageAlt }),
+            ...(dto.additionalImages !== undefined && { additionalImages: dto.additionalImages }),
+            ...(dto.attachments !== undefined && { attachments: dto.attachments }),
+            ...(dto.sourceName !== undefined && { sourceName: dto.sourceName }),
+            ...(dto.sourceUrl !== undefined && { sourceUrl: dto.sourceUrl }),
+            ...(dto.sourcePublicationDate !== undefined && {
+              sourcePublicationDate: new Date(dto.sourcePublicationDate),
+            }),
+            ...(dto.lastVerifiedDate !== undefined && {
+              lastVerifiedDate: new Date(dto.lastVerifiedDate),
+            }),
+            ...(dto.country !== undefined && { country: dto.country }),
+            ...(dto.organization !== undefined && { organization: dto.organization }),
+            ...(dto.applicationDeadline !== undefined && {
+              applicationDeadline: new Date(dto.applicationDeadline),
+            }),
+            ...(categoryIds ? { categoryIds } : {}),
+            ...(tags ? { tags } : {}),
+          },
+        },
+        { new: true },
+      )
+      .populate('authorId', 'email profile')
+      .populate('categoryIds', 'name slug')
+      .lean();
+
+    return this.formatPost(updated);
   }
 
   async adminDelete(id: string, adminId: string) {
-    const post = await this.prisma.post.findUnique({ where: { id } });
+    const post = await this.postModel.findById(id);
     if (!post) throw new NotFoundException('Post not found');
-    await this.prisma.post.delete({ where: { id } });
-    await this.prisma.auditLog.create({
-      data: {
-        userId: adminId,
-        action: 'POST_DELETED',
-        entityType: 'Post',
-        entityId: id,
-        description: `Admin deleted post: ${post.title}`,
-        metadata: { title: post.title },
-      },
+    await this.postModel.deleteOne({ _id: post._id });
+
+    await this.auditLogModel.create({
+      userId: adminId,
+      action: 'POST_DELETED',
+      entityType: 'Post',
+      entityId: id,
+      description: `Admin deleted post: ${post.title}`,
+      metadata: { title: post.title },
     });
+
     return { message: 'Post deleted' };
   }
 
   async findPending() {
-    return this.prisma.post.findMany({
-      where: { status: PostStatus.PENDING },
-      include: POST_INCLUDE,
-      orderBy: { updatedAt: 'asc' },
-    });
+    const rows = await this.postModel
+      .find({ status: PostStatus.PENDING })
+      .populate('authorId', 'email profile')
+      .populate('categoryIds', 'name slug')
+      .sort({ updatedAt: 1 })
+      .lean();
+    return rows.map((r) => this.formatPost(r));
   }
 
   async approvePost(postId: string, adminId: string, dto: ApprovePostDto) {
-    const post = await this.prisma.post.findUnique({ where: { id: postId } });
+    const post = await this.postModel.findById(postId);
     if (!post) throw new NotFoundException('Post not found');
     if (post.status !== PostStatus.PENDING) {
       throw new BadRequestException('Only PENDING posts can be approved');
     }
 
-    const latestRevision = await this.prisma.postRevision.findFirst({
-      where: { postId, status: PostRevisionStatus.PENDING_REVIEW },
-      orderBy: { revisionNumber: 'desc' },
-    });
+    const latestRevision = await this.postRevisionModel
+      .findOne({ postId, status: PostRevisionStatus.PENDING_REVIEW })
+      .sort({ revisionNumber: -1 });
 
-    await this.prisma.postRevision.updateMany({
-      where: { postId, status: PostRevisionStatus.PENDING_REVIEW },
-      data: { status: PostRevisionStatus.APPROVED },
-    });
+    await this.postRevisionModel.updateMany(
+      { postId, status: PostRevisionStatus.PENDING_REVIEW },
+      { $set: { status: PostRevisionStatus.APPROVED } },
+    );
 
-    const updatedPost = await this.prisma.post.update({
-      where: { id: postId },
-      data: { status: PostStatus.APPROVED, hasPendingRevision: false },
-    });
-
-    await this.prisma.postApproval.create({
-      data: {
+    const updatedPost = await this.postModel
+      .findByIdAndUpdate(
         postId,
-        revisionId: latestRevision?.id,
-        reviewerId: adminId,
-        action: ApprovalAction.APPROVED,
-        comment: dto.comment,
-      },
+        {
+          $set: {
+            status: PostStatus.APPROVED,
+            hasPendingRevision: false,
+            approvedAt: new Date(),
+            approvedById: adminId,
+          },
+        },
+        { new: true },
+      )
+      .lean();
+
+    await this.postApprovalModel.create({
+      postId,
+      revisionId: latestRevision?._id ?? null,
+      reviewerId: adminId,
+      action: ApprovalAction.APPROVED,
+      comment: dto.comment ?? null,
     });
 
-    await this.prisma.auditLog.create({
-      data: {
-        userId: adminId,
-        action: 'POST_APPROVED',
-        entityType: 'Post',
-        entityId: postId,
-        description: 'Post approved',
-        metadata: { status: PostStatus.APPROVED },
-      },
+    await this.auditLogModel.create({
+      userId: adminId,
+      action: 'POST_APPROVED',
+      entityType: 'Post',
+      entityId: postId,
+      description: 'Post approved',
+      metadata: { status: PostStatus.APPROVED },
     });
 
     await this.notifications?.create({
-      userId: post.authorId,
+      userId: post.authorId.toString(),
       actorId: adminId,
       type:
         latestRevision && latestRevision.revisionNumber > 1
@@ -603,54 +759,66 @@ export class PostsService {
       actionUrl: `/author/posts/${postId}/edit`,
     });
 
-    return updatedPost;
+    return { ...updatedPost, id: updatedPost?._id.toString() };
   }
 
   async rejectPost(postId: string, adminId: string, dto: RejectPostDto) {
-    const post = await this.prisma.post.findUnique({ where: { id: postId } });
+    const post = await this.postModel.findById(postId);
     if (!post) throw new NotFoundException('Post not found');
     if (post.status !== PostStatus.PENDING) {
       throw new BadRequestException('Only PENDING posts can be rejected');
     }
 
-    const latestRevision = await this.prisma.postRevision.findFirst({
-      where: { postId, status: PostRevisionStatus.PENDING_REVIEW },
-      orderBy: { revisionNumber: 'desc' },
-    });
+    const latestRevision = await this.postRevisionModel
+      .findOne({ postId, status: PostRevisionStatus.PENDING_REVIEW })
+      .sort({ revisionNumber: -1 });
 
-    await this.prisma.postRevision.updateMany({
-      where: { postId, status: PostRevisionStatus.PENDING_REVIEW },
-      data: { status: PostRevisionStatus.REJECTED, rejectionReason: dto.rejectionReason },
-    });
+    await this.postRevisionModel.updateMany(
+      { postId, status: PostRevisionStatus.PENDING_REVIEW },
+      {
+        $set: {
+          status: PostRevisionStatus.REJECTED,
+          rejectionReason: dto.rejectionReason,
+        },
+      },
+    );
 
-    const updatedPost = await this.prisma.post.update({
-      where: { id: postId },
-      data: { status: PostStatus.REJECTED, hasPendingRevision: false },
-    });
-
-    await this.prisma.postApproval.create({
-      data: {
+    const updatedPost = await this.postModel
+      .findByIdAndUpdate(
         postId,
-        revisionId: latestRevision?.id,
-        reviewerId: adminId,
-        action: ApprovalAction.REJECTED,
+        {
+          $set: {
+            status: PostStatus.REJECTED,
+            hasPendingRevision: false,
+            rejectionReason: dto.rejectionReason,
+          },
+        },
+        { new: true },
+      )
+      .lean();
+
+    await this.postApprovalModel.create({
+      postId,
+      revisionId: latestRevision?._id ?? null,
+      reviewerId: adminId,
+      action: ApprovalAction.REJECTED,
+      rejectionReason: dto.rejectionReason,
+    });
+
+    await this.auditLogModel.create({
+      userId: adminId,
+      action: 'POST_REJECTED',
+      entityType: 'Post',
+      entityId: postId,
+      description: 'Post rejected',
+      metadata: {
+        status: PostStatus.REJECTED,
         rejectionReason: dto.rejectionReason,
       },
     });
 
-    await this.prisma.auditLog.create({
-      data: {
-        userId: adminId,
-        action: 'POST_REJECTED',
-        entityType: 'Post',
-        entityId: postId,
-        description: 'Post rejected',
-        metadata: { status: PostStatus.REJECTED, rejectionReason: dto.rejectionReason },
-      },
-    });
-
     await this.notifications?.create({
-      userId: post.authorId,
+      userId: post.authorId.toString(),
       actorId: adminId,
       type:
         latestRevision && latestRevision.revisionNumber > 1
@@ -663,69 +831,76 @@ export class PostsService {
       actionUrl: `/author/posts/${postId}/edit`,
     });
 
-    return updatedPost;
+    return { ...updatedPost, id: updatedPost?._id.toString() };
   }
 
-  async requestChanges(postId: string, adminId: string, dto: RequestChangesDto) {
-    const post = await this.prisma.post.findUnique({ where: { id: postId } });
+  async requestChanges(
+    postId: string,
+    adminId: string,
+    dto: RequestChangesDto,
+  ) {
+    const post = await this.postModel.findById(postId);
     if (!post) throw new NotFoundException('Post not found');
     if (post.status !== PostStatus.PENDING) {
-      throw new BadRequestException('Only PENDING posts can have changes requested');
+      throw new BadRequestException(
+        'Only PENDING posts can have changes requested',
+      );
     }
 
-    const latestRevision = await this.prisma.postRevision.findFirst({
-      where: { postId, status: PostRevisionStatus.PENDING_REVIEW },
-      orderBy: { revisionNumber: 'desc' },
-    });
+    const latestRevision = await this.postRevisionModel
+      .findOne({ postId, status: PostRevisionStatus.PENDING_REVIEW })
+      .sort({ revisionNumber: -1 });
 
-    await this.prisma.postRevision.updateMany({
-      where: { postId, status: PostRevisionStatus.PENDING_REVIEW },
-      data: { status: PostRevisionStatus.REJECTED },
-    });
+    await this.postRevisionModel.updateMany(
+      { postId, status: PostRevisionStatus.PENDING_REVIEW },
+      { $set: { status: PostRevisionStatus.REJECTED } },
+    );
 
-    const updatedPost = await this.prisma.post.update({
-      where: { id: postId },
-      data: { status: PostStatus.DRAFT, hasPendingRevision: false },
-    });
-
-    await this.prisma.postApproval.create({
-      data: {
+    const updatedPost = await this.postModel
+      .findByIdAndUpdate(
         postId,
-        revisionId: latestRevision?.id,
-        reviewerId: adminId,
-        action: ApprovalAction.CHANGES_REQUESTED,
-        comment: dto.comment,
-      },
+        { $set: { status: PostStatus.DRAFT, hasPendingRevision: false } },
+        { new: true },
+      )
+      .lean();
+
+    await this.postApprovalModel.create({
+      postId,
+      revisionId: latestRevision?._id ?? null,
+      reviewerId: adminId,
+      action: ApprovalAction.CHANGES_REQUESTED,
+      comment: dto.comment ?? null,
     });
 
-    return updatedPost;
+    return { ...updatedPost, id: updatedPost?._id.toString() };
   }
 
   async publishPost(postId: string, adminId: string) {
-    const post = await this.prisma.post.findUnique({ where: { id: postId } });
+    const post = await this.postModel.findById(postId);
     if (!post) throw new NotFoundException('Post not found');
     if (post.status !== PostStatus.APPROVED) {
       throw new BadRequestException('Only APPROVED posts can be published');
     }
 
-    const updatedPost = await this.prisma.post.update({
-      where: { id: postId },
-      data: { status: PostStatus.PUBLISHED, publishedAt: new Date() },
-    });
+    const updatedPost = await this.postModel
+      .findByIdAndUpdate(
+        postId,
+        { $set: { status: PostStatus.PUBLISHED, publishedAt: new Date() } },
+        { new: true },
+      )
+      .lean();
 
-    await this.prisma.auditLog.create({
-      data: {
-        userId: adminId,
-        action: 'POST_PUBLISHED',
-        entityType: 'Post',
-        entityId: postId,
-        description: 'Post published',
-        metadata: { status: PostStatus.PUBLISHED },
-      },
+    await this.auditLogModel.create({
+      userId: adminId,
+      action: 'POST_PUBLISHED',
+      entityType: 'Post',
+      entityId: postId,
+      description: 'Post published',
+      metadata: { status: PostStatus.PUBLISHED },
     });
 
     await this.notifications?.create({
-      userId: post.authorId,
+      userId: post.authorId.toString(),
       actorId: adminId,
       type: NotificationType.POST_PUBLISHED,
       title: 'Post Published',
@@ -738,80 +913,96 @@ export class PostsService {
     await this.walletService?.awardPointsForPublishedPost(postId, adminId);
     this.publicCache?.invalidatePrefix('public:');
 
-    return updatedPost;
+    return { ...updatedPost, id: updatedPost?._id.toString() };
   }
 
   async unpublishPost(postId: string, adminId: string) {
-    const post = await this.prisma.post.findUnique({ where: { id: postId } });
+    const post = await this.postModel.findById(postId);
     if (!post) throw new NotFoundException('Post not found');
     if (post.status !== PostStatus.PUBLISHED) {
       throw new BadRequestException('Only PUBLISHED posts can be unpublished');
     }
 
-    const updated = await this.prisma.post.update({
-      where: { id: postId },
-      data: { status: PostStatus.APPROVED },
-    });
+    const updated = await this.postModel
+      .findByIdAndUpdate(
+        postId,
+        { $set: { status: PostStatus.APPROVED } },
+        { new: true },
+      )
+      .lean();
 
-    await this.walletService?.reversePointsForPost(postId, adminId, 'Post unpublished');
+    await this.walletService?.reversePointsForPost(
+      postId,
+      adminId,
+      'Post unpublished',
+    );
     this.publicCache?.invalidatePrefix('public:');
 
-    return updated;
+    return { ...updated, id: updated?._id.toString() };
   }
 
   async archivePost(postId: string, adminId: string) {
-    const post = await this.prisma.post.findUnique({ where: { id: postId } });
+    const post = await this.postModel.findById(postId);
     if (!post) throw new NotFoundException('Post not found');
 
-    const updatedPost = await this.prisma.post.update({
-      where: { id: postId },
-      data: { status: PostStatus.ARCHIVED },
-    });
+    const updatedPost = await this.postModel
+      .findByIdAndUpdate(
+        postId,
+        { $set: { status: PostStatus.ARCHIVED } },
+        { new: true },
+      )
+      .lean();
 
-    await this.prisma.auditLog.create({
-      data: {
-        userId: adminId,
-        action: 'POST_ARCHIVED',
-        entityType: 'Post',
-        entityId: postId,
-        description: 'Post archived',
-        metadata: { status: PostStatus.ARCHIVED },
-      },
+    await this.auditLogModel.create({
+      userId: adminId,
+      action: 'POST_ARCHIVED',
+      entityType: 'Post',
+      entityId: postId,
+      description: 'Post archived',
+      metadata: { status: PostStatus.ARCHIVED },
     });
 
     if (post.status === PostStatus.PUBLISHED) {
-      await this.walletService?.reversePointsForPost(postId, adminId, 'Post archived');
+      await this.walletService?.reversePointsForPost(
+        postId,
+        adminId,
+        'Post archived',
+      );
     }
     this.publicCache?.invalidatePrefix('public:');
 
-    return updatedPost;
+    return { ...updatedPost, id: updatedPost?._id.toString() };
   }
 
   async getPostRevisions(postId: string) {
-    return this.prisma.postRevision.findMany({
-      where: { postId },
-      orderBy: { revisionNumber: 'desc' },
-    });
+    const revs = await this.postRevisionModel
+      .find({ postId })
+      .sort({ revisionNumber: -1 })
+      .lean();
+    return revs.map((r) => ({ ...r, id: r._id.toString() }));
   }
 
   async getPostStats() {
-    const [byStatusRaw, byContentTypeRaw, recentSubmissions, total] = await Promise.all([
-      this.prisma.post.groupBy({ by: ['status'], _count: { id: true } }),
-      this.prisma.post.groupBy({ by: ['contentType'], _count: { id: true } }),
-      this.prisma.post.count({
-        where: {
+    const [byStatusRaw, byContentTypeRaw, recentSubmissions, total] =
+      await Promise.all([
+        this.postModel.aggregate<{ _id: string; count: number }>([
+          { $group: { _id: '$status', count: { $sum: 1 } } },
+        ]),
+        this.postModel.aggregate<{ _id: string; count: number }>([
+          { $group: { _id: '$contentType', count: { $sum: 1 } } },
+        ]),
+        this.postModel.countDocuments({
           status: PostStatus.PENDING,
-          updatedAt: { gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) },
-        },
-      }),
-      this.prisma.post.count(),
-    ]);
+          updatedAt: { $gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) },
+        }),
+        this.postModel.countDocuments(),
+      ]);
 
     const byStatus: Record<string, number> = {};
-    for (const row of byStatusRaw) byStatus[row.status] = row._count.id;
+    for (const row of byStatusRaw) byStatus[row._id] = row.count;
 
     const byContentType: Record<string, number> = {};
-    for (const row of byContentTypeRaw) byContentType[row.contentType] = row._count.id;
+    for (const row of byContentTypeRaw) byContentType[row._id] = row.count;
 
     return { byStatus, byContentType, recentSubmissions, total };
   }
@@ -823,43 +1014,56 @@ export class PostsService {
     const limit = query.limit ?? 20;
     const skip = (page - 1) * limit;
 
-    const where = {
-      status: PostStatus.PUBLISHED,
-      ...(query.contentType ? { contentType: query.contentType } : {}),
-      ...(query.language ? { language: query.language } : {}),
-      ...(query.search ? { title: { contains: query.search, mode: 'insensitive' as const } } : {}),
-      ...(query.categoryId
-        ? { postCategories: { some: { categoryId: query.categoryId } } }
-        : {}),
-    };
+    const filter: Record<string, unknown> = { status: PostStatus.PUBLISHED };
+    if (query.contentType) filter.contentType = query.contentType;
+    if (query.language) filter.language = query.language;
+    if (query.search) filter.title = new RegExp(escapeRegex(query.search), 'i');
+    if (query.categoryId) filter.categoryIds = query.categoryId;
 
-    const [data, total] = await Promise.all([
-      this.prisma.post.findMany({ where, skip, take: limit, include: POST_INCLUDE, orderBy: { publishedAt: 'desc' } }),
-      this.prisma.post.count({ where }),
+    const [rows, total] = await Promise.all([
+      this.postModel
+        .find(filter)
+        .populate('authorId', 'email profile')
+        .populate('categoryIds', 'name slug')
+        .sort({ publishedAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      this.postModel.countDocuments(filter),
     ]);
 
-    return { data, total, page, limit, totalPages: Math.ceil(total / limit) };
+    return {
+      data: rows.map((r) => this.formatPost(r)),
+      total,
+      page,
+      limit,
+      totalPages: Math.ceil(total / limit),
+    };
   }
 
   async publicFindBySlug(slug: string) {
-    const post = await this.prisma.post.findFirst({
-      where: { slug, status: PostStatus.PUBLISHED },
-      include: POST_INCLUDE,
-    });
+    const post = await this.postModel
+      .findOneAndUpdate(
+        { slug, status: PostStatus.PUBLISHED },
+        { $inc: { viewsCount: 1 } },
+        { new: true },
+      )
+      .populate('authorId', 'email profile')
+      .populate('categoryIds', 'name slug')
+      .lean();
+
     if (!post) throw new NotFoundException('Post not found');
-
-    // Increment views
-    await this.prisma.post.update({ where: { id: post.id }, data: { viewsCount: { increment: 1 } } });
-
-    return post;
+    return this.formatPost(post);
   }
 
   async publicFindFeatured() {
-    return this.prisma.post.findMany({
-      where: { status: PostStatus.PUBLISHED, isFeatured: true },
-      include: POST_INCLUDE,
-      orderBy: { publishedAt: 'desc' },
-      take: 10,
-    });
+    const rows = await this.postModel
+      .find({ status: PostStatus.PUBLISHED, isFeatured: true })
+      .populate('authorId', 'email profile')
+      .populate('categoryIds', 'name slug')
+      .sort({ publishedAt: -1 })
+      .limit(10)
+      .lean();
+    return rows.map((r) => this.formatPost(r));
   }
 }

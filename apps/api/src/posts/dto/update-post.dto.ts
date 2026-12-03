@@ -1,5 +1,5 @@
 import { IsString, IsOptional, IsBoolean, IsArray, IsEnum, IsUrl, IsDateString } from 'class-validator';
-import { ContentType } from '../../generated/prisma/enums.js';
+import { ContentType } from '../../database/enums.js';
 
 export class UpdatePostDto {
   @IsOptional()

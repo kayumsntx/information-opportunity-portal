@@ -1,20 +1,16 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { UnauthorizedException } from '@nestjs/common';
 import { JwtStrategy, JwtPayload } from './jwt.strategy.js';
-import { PrismaService } from '../../database/prisma.service.js';
 
 describe('JwtStrategy', () => {
   let jwtStrategy: JwtStrategy;
-  let prisma: any;
+  let userModel: any;
 
   beforeEach(() => {
-    prisma = {
-      user: {
-        findUnique: vi.fn(),
-      },
+    userModel = {
+      findById: vi.fn(),
     };
-
-    jwtStrategy = new JwtStrategy(prisma as unknown as PrismaService);
+    jwtStrategy = new JwtStrategy(userModel);
   });
 
   it('should validate and return active user profile and roles', async () => {
@@ -25,33 +21,27 @@ describe('JwtStrategy', () => {
     };
 
     const mockUser = {
-      id: 'user-1',
+      _id: 'user-1',
       email: 'user@example.com',
       phone: null,
       status: 'ACTIVE',
       emailVerified: true,
       createdAt: new Date(),
       profile: {
-        id: 'profile-1',
+        _id: 'profile-1',
         displayName: 'TestUser',
       },
-      userRoles: [
+      roleIds: [
         {
-          role: {
-            name: 'REGISTERED_USER',
-            rolePermissions: [
-              {
-                permission: {
-                  name: 'posts.read',
-                },
-              },
-            ],
-          },
+          name: 'REGISTERED_USER',
+          permissionIds: [{ name: 'posts.read' }],
         },
       ],
     };
 
-    prisma.user.findUnique.mockResolvedValue(mockUser);
+    userModel.findById.mockReturnValue({
+      populate: vi.fn().mockResolvedValue(mockUser),
+    });
 
     const result = await jwtStrategy.validate(payload);
 
@@ -63,14 +53,15 @@ describe('JwtStrategy', () => {
 
   it('should throw UnauthorizedException when payload has no sub', async () => {
     const invalidPayload = {} as JwtPayload;
-
     await expect(jwtStrategy.validate(invalidPayload)).rejects.toThrow(
       UnauthorizedException,
     );
   });
 
   it('should throw UnauthorizedException when user does not exist in DB', async () => {
-    prisma.user.findUnique.mockResolvedValue(null);
+    userModel.findById.mockReturnValue({
+      populate: vi.fn().mockResolvedValue(null),
+    });
 
     const payload: JwtPayload = {
       sub: 'non-existent',
@@ -84,10 +75,12 @@ describe('JwtStrategy', () => {
   });
 
   it('should throw UnauthorizedException when user account is not ACTIVE', async () => {
-    prisma.user.findUnique.mockResolvedValue({
-      id: 'user-1',
-      status: 'SUSPENDED',
-      userRoles: [],
+    userModel.findById.mockReturnValue({
+      populate: vi.fn().mockResolvedValue({
+        _id: 'user-1',
+        status: 'SUSPENDED',
+        roleIds: [],
+      }),
     });
 
     const payload: JwtPayload = {

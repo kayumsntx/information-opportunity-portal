@@ -7,11 +7,12 @@ import {
   Logger,
   UnauthorizedException,
 } from '@nestjs/common';
-import { getJwtSecret } from './constants/jwt.config.js';
+import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { JwtService } from '@nestjs/jwt';
 import * as argon2 from 'argon2';
 import * as crypto from 'node:crypto';
-import { PrismaService } from '../database/prisma.service.js';
+import type { Connection, Model } from 'mongoose';
+import { getJwtSecret } from './constants/jwt.config.js';
 import { RegisterDto } from './dto/register.dto.js';
 import { LoginDto } from './dto/login.dto.js';
 import {
@@ -19,6 +20,15 @@ import {
   TokensResponseDto,
   UserResponseDto,
 } from './dto/auth-response.dto.js';
+import { AccountStatus } from '../database/enums.js';
+import {
+  Role,
+  RoleDocument,
+  User,
+  UserDocument,
+  UserSession,
+  UserSessionDocument,
+} from '../database/schemas/auth.schema.js';
 
 export interface RequestMetadata {
   ipAddress?: string;
@@ -37,7 +47,11 @@ export class AuthService {
   private static readonly LOGIN_LOCKOUT_MS = 15 * 60 * 1000;
 
   constructor(
-    private readonly prisma: PrismaService,
+    @InjectModel(User.name) private readonly userModel: Model<UserDocument>,
+    @InjectModel(Role.name) private readonly roleModel: Model<RoleDocument>,
+    @InjectModel(UserSession.name)
+    private readonly sessionModel: Model<UserSessionDocument>,
+    @InjectConnection() private readonly connection: Connection,
     private readonly jwtService: JwtService,
   ) {}
 
@@ -54,7 +68,10 @@ export class AuthService {
   }
 
   private recordFailedLogin(key: string) {
-    const current = this.failedLoginAttempts.get(key) ?? { count: 0, lockedUntil: null };
+    const current = this.failedLoginAttempts.get(key) ?? {
+      count: 0,
+      lockedUntil: null,
+    };
     const nextCount = current.count + 1;
     const lockedUntil =
       nextCount >= AuthService.MAX_FAILED_LOGIN_ATTEMPTS
@@ -67,21 +84,15 @@ export class AuthService {
     this.failedLoginAttempts.delete(key);
   }
 
-  /**
-   * Hashes a password using Argon2id.
-   */
   async hashPassword(password: string): Promise<string> {
     return argon2.hash(password, {
       type: argon2.argon2id,
-      memoryCost: 2 ** 16, // 64 MB
+      memoryCost: 2 ** 16,
       timeCost: 3,
       parallelism: 1,
     });
   }
 
-  /**
-   * Verifies a plain password against an Argon2 hash.
-   */
   async verifyPassword(hash: string, plain: string): Promise<boolean> {
     try {
       return await argon2.verify(hash, plain);
@@ -90,103 +101,99 @@ export class AuthService {
     }
   }
 
-  /**
-   * Generates a SHA-256 hash for secure storage of refresh tokens.
-   */
   hashToken(token: string): string {
     return crypto.createHash('sha256').update(token).digest('hex');
   }
 
-  /**
-   * Registers a new user with UserProfile and REGISTERED_USER role within a database transaction.
-   */
   async register(
     dto: RegisterDto,
     metadata: RequestMetadata = {},
   ): Promise<AuthResponseDto> {
     const email = dto.email.toLowerCase().trim();
-    const phone = dto.phone ? dto.phone.trim() : null;
+    const phone = dto.phone ? dto.phone.trim() : undefined;
 
-    // 1. Check duplicate email
-    const existingEmail = await this.prisma.user.findUnique({
-      where: { email },
-    });
+    const existingEmail = await this.userModel.findOne({ email }).lean();
     if (existingEmail) {
       throw new ConflictException('Email address is already registered');
     }
 
-    // 2. Check duplicate phone if provided
     if (phone) {
-      const existingPhone = await this.prisma.user.findUnique({
-        where: { phone },
-      });
+      const existingPhone = await this.userModel.findOne({ phone }).lean();
       if (existingPhone) {
         throw new ConflictException('Phone number is already registered');
       }
     }
 
-    // 3. Hash password with Argon2id
     const passwordHash = await this.hashPassword(dto.password);
 
-    // 4. Execute atomic transaction
-    const user = await this.prisma.$transaction(async (tx) => {
-      // Ensure the standard role exists
-      const registeredRole = await tx.role.upsert({
-        where: { name: 'REGISTERED_USER' },
-        update: {},
-        create: {
-          name: 'REGISTERED_USER',
-          description: 'Standard registered user role',
-          isSystem: true,
-        },
-      });
+    const session = await this.connection.startSession();
+    let createdUser!: UserDocument;
+    let roleName = 'REGISTERED_USER';
 
-      // Create User with Profile and Role
-      return tx.user.create({
-        data: {
-          email,
-          phone,
-          passwordHash,
-          status: 'ACTIVE',
-          profile: {
-            create: {
-              firstName: dto.firstName?.trim() || null,
-              lastName: dto.lastName?.trim() || null,
-              displayName:
-                dto.displayName?.trim() ||
-                dto.firstName?.trim() ||
-                email.split('@')[0],
+    try {
+      await session.withTransaction(async () => {
+        const registeredRole = await this.roleModel.findOneAndUpdate(
+          { name: 'REGISTERED_USER' },
+          {
+            $setOnInsert: {
+              name: 'REGISTERED_USER',
+              description: 'Standard registered user role',
+              isSystem: true,
+              permissionIds: [],
             },
           },
-          userRoles: {
-            create: {
-              roleId: registeredRole.id,
-            },
-          },
-        },
-        include: {
-          profile: true,
-          userRoles: {
-            include: {
-              role: true,
-            },
-          },
-        },
-      });
-    });
+          { upsert: true, new: true, session },
+        );
 
-    const roles = user.userRoles.map((ur) => ur.role.name);
-    const tokens = await this.createSession(user.id, user.email, roles, metadata);
+        roleName = registeredRole.name;
+
+        const [user] = await this.userModel.create(
+          [
+            {
+              email,
+              ...(phone ? { phone } : {}),
+              passwordHash,
+              status: AccountStatus.ACTIVE,
+              profile: {
+                firstName: dto.firstName?.trim() || null,
+                lastName: dto.lastName?.trim() || null,
+                displayName:
+                  dto.displayName?.trim() ||
+                  dto.firstName?.trim() ||
+                  email.split('@')[0],
+                avatarUrl: null,
+                bio: null,
+                location: null,
+                country: null,
+                preferredLanguage: 'en',
+                showOnlineStatus: true,
+                lastSeenAt: null,
+              },
+              roleIds: [registeredRole._id],
+            },
+          ],
+          { session },
+        );
+        createdUser = user;
+      });
+    } finally {
+      await session.endSession();
+    }
+
+    const roles = [roleName];
+    const tokens = await this.createSession(
+      createdUser._id.toString(),
+      createdUser.email,
+      roles,
+      metadata,
+    );
 
     return {
-      user: this.formatUser(user),
+      user: this.formatUser(createdUser, roles),
       tokens,
     };
   }
 
-  /**
-   * Authenticates a user by email and password, returning tokens and profile.
-   */
   async login(
     dto: LoginDto,
     metadata: RequestMetadata = {},
@@ -194,26 +201,15 @@ export class AuthService {
     const email = dto.email.toLowerCase().trim();
     this.checkLoginLockout(email);
 
-    // 1. Fetch user by email
-    const user = await this.prisma.user.findUnique({
-      where: { email },
-      include: {
-        profile: true,
-        userRoles: {
-          include: {
-            role: true,
-          },
-        },
-      },
-    });
+    const user = await this.userModel
+      .findOne({ email })
+      .populate<{ roleIds: RoleDocument[] }>('roleIds');
 
-    // 2. Generic error prevents user enumeration
     if (!user) {
       this.recordFailedLogin(email);
       throw new UnauthorizedException('Invalid email or password');
     }
 
-    // 3. Verify Argon2 password
     const isPasswordValid = await this.verifyPassword(
       user.passwordHash,
       dto.password,
@@ -225,33 +221,34 @@ export class AuthService {
 
     this.clearFailedLogin(email);
 
-    // 4. Check account status
-    if (user.status === 'SUSPENDED') {
+    if (user.status === AccountStatus.SUSPENDED) {
       throw new ForbiddenException(
         'Your account has been suspended. Please contact support.',
       );
     }
-    if (user.status === 'BANNED') {
+    if (user.status === AccountStatus.BANNED) {
       throw new ForbiddenException('Your account has been permanently banned.');
     }
-    if (user.status === 'DEACTIVATED') {
+    if (user.status === AccountStatus.DEACTIVATED) {
       throw new ForbiddenException(
         'Your account has been deactivated. Please contact support.',
       );
     }
 
-    const roles = user.userRoles.map((ur) => ur.role.name);
-    const tokens = await this.createSession(user.id, user.email, roles, metadata);
+    const roles = (user.roleIds || []).map((r) => r.name);
+    const tokens = await this.createSession(
+      user._id.toString(),
+      user.email,
+      roles,
+      metadata,
+    );
 
     return {
-      user: this.formatUser(user),
+      user: this.formatUser(user, roles),
       tokens,
     };
   }
 
-  /**
-   * Validates a refresh token, revokes it, and issues a new access token and rotated refresh token.
-   */
   async refreshTokens(
     refreshToken: string,
     metadata: RequestMetadata = {},
@@ -262,146 +259,81 @@ export class AuthService {
 
     const tokenHash = this.hashToken(refreshToken);
 
-    // Find the session matching the hashed refresh token
-    const session = await this.prisma.userSession.findUnique({
-      where: { tokenHash },
-      include: {
-        user: {
-          include: {
-            userRoles: {
-              include: {
-                role: true,
-              },
-            },
-          },
-        },
-      },
-    });
-
-    if (!session) {
+    const sessionRecord = await this.sessionModel.findOne({ tokenHash });
+    if (!sessionRecord) {
       throw new UnauthorizedException('Invalid refresh token');
     }
 
-    // Detect refresh token reuse / replay attacks
-    if (session.isRevoked) {
+    if (sessionRecord.isRevoked) {
       this.logger.warn(
-        `Potential refresh token reuse detected for user ID: ${session.userId}`,
+        `Refresh token reuse detected for userId=${sessionRecord.userId.toString()}. Revoking all sessions.`,
       );
-      // Revoke all active sessions for this user for security
-      await this.prisma.userSession.updateMany({
-        where: { userId: session.userId, isRevoked: false },
-        data: { isRevoked: true },
-      });
+      await this.sessionModel.updateMany(
+        { userId: sessionRecord.userId },
+        { $set: { isRevoked: true } },
+      );
       throw new UnauthorizedException(
-        'Refresh token has already been revoked. For security, all sessions have been logged out.',
+        'Refresh token was revoked. All sessions terminated for security.',
       );
     }
 
-    // Check expiration
-    if (new Date() > session.expiresAt) {
-      await this.prisma.userSession.update({
-        where: { id: session.id },
-        data: { isRevoked: true },
-      });
+    if (sessionRecord.expiresAt < new Date()) {
+      await this.sessionModel.updateOne(
+        { _id: sessionRecord._id },
+        { $set: { isRevoked: true } },
+      );
       throw new UnauthorizedException('Refresh token has expired');
     }
 
-    // Check user account status
-    if (session.user.status !== 'ACTIVE') {
+    const user = await this.userModel
+      .findById(sessionRecord.userId)
+      .populate<{ roleIds: RoleDocument[] }>('roleIds');
+
+    if (!user || user.status !== AccountStatus.ACTIVE) {
       throw new ForbiddenException('User account is not active');
     }
 
-    const roles = session.user.userRoles.map((ur) => ur.role.name);
-
-    // Rotate: Mark old session revoked and issue a new session with new tokens
-    const newRefreshToken = crypto.randomBytes(40).toString('hex');
-    const newTokenHash = this.hashToken(newRefreshToken);
-    const expiresAt = this.getRefreshTokenExpiration();
-
-    await this.prisma.$transaction(async (tx) => {
-      // 1. Revoke the consumed token
-      await tx.userSession.update({
-        where: { id: session.id },
-        data: { isRevoked: true },
-      });
-
-      // 2. Create the new rotated session
-      await tx.userSession.create({
-        data: {
-          userId: session.userId,
-          tokenHash: newTokenHash,
-          deviceInfo: metadata.deviceInfo || session.deviceInfo,
-          ipAddress: metadata.ipAddress || session.ipAddress,
-          userAgent: metadata.userAgent || session.userAgent,
-          expiresAt,
-        },
-      });
-    });
-
-    const accessToken = await this.generateAccessToken(
-      session.user.id,
-      session.user.email,
-      roles,
+    await this.sessionModel.updateOne(
+      { _id: sessionRecord._id },
+      { $set: { isRevoked: true } },
     );
 
-    return {
-      accessToken,
-      refreshToken: newRefreshToken,
-    };
+    const roles = (user.roleIds || []).map((r) => r.name);
+    return this.createSession(user._id.toString(), user.email, roles, metadata);
   }
 
-  /**
-   * Logs out of the current session by revoking the given refresh token.
-   */
   async logout(refreshToken: string): Promise<void> {
     if (!refreshToken) {
       return;
     }
 
     const tokenHash = this.hashToken(refreshToken);
-
-    await this.prisma.userSession.updateMany({
-      where: { tokenHash, isRevoked: false },
-      data: { isRevoked: true },
-    });
+    await this.sessionModel.updateMany(
+      { tokenHash, isRevoked: false },
+      { $set: { isRevoked: true } },
+    );
   }
 
-  /**
-   * Logs out of all sessions for a given user.
-   */
   async logoutAll(userId: string): Promise<void> {
-    await this.prisma.userSession.updateMany({
-      where: { userId, isRevoked: false },
-      data: { isRevoked: true },
-    });
+    await this.sessionModel.updateMany(
+      { userId, isRevoked: false },
+      { $set: { isRevoked: true } },
+    );
   }
 
-  /**
-   * Fetches user profile by ID.
-   */
   async getMe(userId: string): Promise<UserResponseDto> {
-    const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-      include: {
-        profile: true,
-        userRoles: {
-          include: {
-            role: true,
-          },
-        },
-      },
-    });
+    const user = await this.userModel
+      .findById(userId)
+      .populate<{ roleIds: RoleDocument[] }>('roleIds');
 
     if (!user) {
       throw new UnauthorizedException('User not found');
     }
 
-    return this.formatUser(user);
+    const roles = (user.roleIds || []).map((r) => r.name);
+    return this.formatUser(user, roles);
   }
 
-  /**
-   * Helper to create a new session record and return tokens.
-   */
   private async createSession(
     userId: string,
     email: string,
@@ -412,15 +344,13 @@ export class AuthService {
     const tokenHash = this.hashToken(rawRefreshToken);
     const expiresAt = this.getRefreshTokenExpiration();
 
-    await this.prisma.userSession.create({
-      data: {
-        userId,
-        tokenHash,
-        deviceInfo: metadata.deviceInfo || null,
-        ipAddress: metadata.ipAddress || null,
-        userAgent: metadata.userAgent || null,
-        expiresAt,
-      },
+    await this.sessionModel.create({
+      userId,
+      tokenHash,
+      deviceInfo: metadata.deviceInfo || null,
+      ipAddress: metadata.ipAddress || null,
+      userAgent: metadata.userAgent || null,
+      expiresAt,
     });
 
     const accessToken = await this.generateAccessToken(userId, email, roles);
@@ -431,9 +361,6 @@ export class AuthService {
     };
   }
 
-  /**
-   * Generates a signed JWT access token.
-   */
   private async generateAccessToken(
     userId: string,
     email: string,
@@ -454,9 +381,6 @@ export class AuthService {
     });
   }
 
-  /**
-   * Calculates the expiration Date for a refresh token from environment or default (7 days).
-   */
   private getRefreshTokenExpiration(): Date {
     const expStr = process.env.JWT_REFRESH_EXPIRES_IN || '7d';
     let days = 7;
@@ -474,24 +398,23 @@ export class AuthService {
     return new Date(Date.now() + days * 24 * 60 * 60 * 1000);
   }
 
-  /**
-   * Formats a User database record into UserResponseDto.
-   */
-  private formatUser(user: any): UserResponseDto {
+  private formatUser(user: UserDocument | any, roles: string[]): UserResponseDto {
+    const id = user._id?.toString ? user._id.toString() : user.id;
+    const profile = user.profile;
     return {
-      id: user.id,
+      id,
       email: user.email,
-      phone: user.phone,
+      phone: user.phone ?? null,
       status: user.status,
-      emailVerified: user.emailVerified,
-      roles: user.userRoles ? user.userRoles.map((ur: any) => ur.role.name) : [],
-      profile: user.profile
+      emailVerified: Boolean(user.emailVerified),
+      roles,
+      profile: profile
         ? {
-            id: user.profile.id,
-            firstName: user.profile.firstName,
-            lastName: user.profile.lastName,
-            displayName: user.profile.displayName,
-            avatarUrl: user.profile.avatarUrl,
+            id: profile._id?.toString ? profile._id.toString() : profile.id || id,
+            firstName: profile.firstName ?? null,
+            lastName: profile.lastName ?? null,
+            displayName: profile.displayName ?? null,
+            avatarUrl: profile.avatarUrl ?? null,
           }
         : null,
       createdAt: user.createdAt,

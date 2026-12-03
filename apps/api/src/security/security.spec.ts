@@ -96,11 +96,17 @@ describe('Application Security Hardening Suite', () => {
     let authService: AuthService;
 
     beforeEach(() => {
-      const mockPrisma = {
-        user: { findUnique: vi.fn().mockResolvedValue(null) },
+      const mockUserModel = {
+        findOne: vi.fn().mockReturnValue({ populate: vi.fn().mockResolvedValue(null) }),
       };
       const mockJwt = { signAsync: vi.fn() };
-      authService = new AuthService(mockPrisma as never, mockJwt as never);
+      authService = new AuthService(
+        mockUserModel as never,
+        {} as never,
+        {} as never,
+        {} as never,
+        mockJwt as never,
+      );
     });
 
     it('locks out after 5 consecutive failed login attempts', async () => {

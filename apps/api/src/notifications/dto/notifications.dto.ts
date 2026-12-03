@@ -9,7 +9,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
-import { NotificationType } from '../../generated/prisma/enums.js';
+import { NotificationType } from '../../database/enums.js';
 
 export class QueryNotificationsDto {
   @IsOptional()

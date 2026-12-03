@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { AuthorStatus, AuthorType } from '../../generated/prisma/enums.js';
+import { AuthorStatus, AuthorType } from '../../database/enums.js';
 
 export class AssignedCategorySummaryDto {
   @ApiProperty()

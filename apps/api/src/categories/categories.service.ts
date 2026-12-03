@@ -4,7 +4,8 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { PrismaService } from '../database/prisma.service.js';
+import { InjectModel } from '@nestjs/mongoose';
+import type { Model } from 'mongoose';
 import { CreateCategoryDto } from './dto/create-category.dto.js';
 import { UpdateCategoryDto } from './dto/update-category.dto.js';
 import { UpsertTranslationDto } from './dto/upsert-translation.dto.js';
@@ -13,6 +14,15 @@ import {
   CategoryStatsDto,
   CategoryTreeItemDto,
 } from './dto/category-response.dto.js';
+import {
+  AuthorProfile,
+  AuthorProfileDocument,
+  Category,
+  CategoryDocument,
+  Post,
+  PostDocument,
+} from '../database/schemas/content.schema.js';
+import { AuditLog, AuditLogDocument } from '../database/schemas/auth.schema.js';
 
 export function slugify(text: string): string {
   return text
@@ -28,21 +38,34 @@ export function slugify(text: string): string {
 
 @Injectable()
 export class CategoriesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    @InjectModel(Category.name)
+    private readonly categoryModel: Model<CategoryDocument>,
+    @InjectModel(Post.name) private readonly postModel: Model<PostDocument>,
+    @InjectModel(AuthorProfile.name)
+    private readonly authorProfileModel: Model<AuthorProfileDocument>,
+    @InjectModel(AuditLog.name)
+    private readonly auditLogModel: Model<AuditLogDocument>,
+  ) {}
 
-  /**
-   * Helper: Apply language translation fallback to category name and description.
-   */
-  private applyTranslation<T extends {
-    name: string;
-    description?: string | null;
-    translations?: Array<{ language: string; name: string; description?: string | null }>;
-  }>(item: T, lang?: string): T {
+  private applyTranslation<
+    T extends {
+      name: string;
+      description?: string | null;
+      translations?: Array<{
+        language: string;
+        name: string;
+        description?: string | null;
+      }>;
+    },
+  >(item: T, lang?: string): T {
     if (!lang || !item.translations || item.translations.length === 0) {
       return item;
     }
 
-    const translation = item.translations.find((t) => t.language.toLowerCase() === lang.toLowerCase());
+    const translation = item.translations.find(
+      (t) => t.language.toLowerCase() === lang.toLowerCase(),
+    );
     if (translation) {
       return {
         ...item,
@@ -54,39 +77,54 @@ export class CategoriesService {
     return item;
   }
 
+  private async getPostCountMap(): Promise<Map<string, number>> {
+    const counts = await this.postModel.aggregate<{ _id: unknown; count: number }>([
+      { $unwind: '$categoryIds' },
+      { $group: { _id: '$categoryIds', count: { $sum: 1 } } },
+    ]);
+    return new Map(counts.map((c) => [String(c._id), c.count]));
+  }
+
+  private async getAuthorCountMap(): Promise<Map<string, number>> {
+    const counts = await this.authorProfileModel.aggregate<{
+      _id: unknown;
+      count: number;
+    }>([
+      { $unwind: '$assignedCategoryIds' },
+      { $group: { _id: '$assignedCategoryIds', count: { $sum: 1 } } },
+    ]);
+    return new Map(counts.map((c) => [String(c._id), c.count]));
+  }
+
   // ==========================================================================
   // PUBLIC APIS
   // ==========================================================================
 
-  /**
-   * List all active categories (flat list).
-   */
   async findAll(lang?: string): Promise<CategoryResponseDto[]> {
-    const categories = await this.prisma.category.findMany({
-      where: { isActive: true },
-      include: {
-        translations: true,
-        parent: {
-          select: {
-            id: true,
-            name: true,
-            slug: true,
-          },
-        },
-        _count: {
-          select: {
-            postCategories: true,
-            children: true,
-          },
-        },
-      },
-      orderBy: [{ order: 'asc' }, { name: 'asc' }],
-    });
+    const [categories, postCountMap] = await Promise.all([
+      this.categoryModel
+        .find({ isActive: true })
+        .populate<{ parentId: { _id: any; name: string; slug: string } | null }>(
+          'parentId',
+          'name slug',
+        )
+        .sort({ order: 1, name: 1 })
+        .lean(),
+      this.getPostCountMap(),
+    ]);
 
     return categories.map((cat) => {
+      const id = cat._id.toString();
+      const parentObj = cat.parentId
+        ? {
+            id: cat.parentId._id.toString(),
+            name: cat.parentId.name,
+            slug: cat.parentId.slug,
+          }
+        : null;
       const transformed = this.applyTranslation(cat, lang);
       return {
-        id: transformed.id,
+        id,
         name: transformed.name,
         slug: transformed.slug,
         description: transformed.description,
@@ -94,37 +132,29 @@ export class CategoriesService {
         imageUrl: transformed.imageUrl,
         order: transformed.order,
         isActive: transformed.isActive,
-        parentId: transformed.parentId,
-        parent: transformed.parent as any,
-        postCount: transformed._count.postCategories,
+        parentId: parentObj ? parentObj.id : null,
+        parent: parentObj as any,
+        postCount: postCountMap.get(id) ?? 0,
         createdAt: transformed.createdAt,
         updatedAt: transformed.updatedAt,
       };
     });
   }
 
-  /**
-   * Return hierarchical tree of active categories.
-   */
   async findTree(lang?: string): Promise<CategoryTreeItemDto[]> {
-    const allActive = await this.prisma.category.findMany({
-      where: { isActive: true },
-      include: {
-        translations: true,
-        _count: {
-          select: {
-            postCategories: true,
-          },
-        },
-      },
-      orderBy: [{ order: 'asc' }, { name: 'asc' }],
-    });
+    const [allActive, postCountMap] = await Promise.all([
+      this.categoryModel
+        .find({ isActive: true })
+        .sort({ order: 1, name: 1 })
+        .lean(),
+      this.getPostCountMap(),
+    ]);
 
-    // Translate each category first
-    const translatedList = allActive.map((cat) => {
+    const translatedList: CategoryTreeItemDto[] = allActive.map((cat) => {
+      const id = cat._id.toString();
       const translated = this.applyTranslation(cat, lang);
       return {
-        id: translated.id,
+        id,
         name: translated.name,
         slug: translated.slug,
         description: translated.description,
@@ -132,22 +162,20 @@ export class CategoriesService {
         imageUrl: translated.imageUrl,
         order: translated.order,
         isActive: translated.isActive,
-        parentId: translated.parentId,
-        postCount: translated._count.postCategories,
+        parentId: translated.parentId ? translated.parentId.toString() : null,
+        postCount: postCountMap.get(id) ?? 0,
         createdAt: translated.createdAt,
         updatedAt: translated.updatedAt,
         children: [] as CategoryTreeItemDto[],
       };
     });
 
-    // Map by ID
     const map = new Map<string, CategoryTreeItemDto>();
     for (const item of translatedList) {
       map.set(item.id, item);
     }
 
     const tree: CategoryTreeItemDto[] = [];
-
     for (const item of translatedList) {
       if (item.parentId && map.has(item.parentId)) {
         map.get(item.parentId)!.children.push(item);
@@ -159,39 +187,33 @@ export class CategoriesService {
     return tree;
   }
 
-  /**
-   * Get single active category by slug.
-   */
   async findBySlug(slug: string, lang?: string): Promise<CategoryResponseDto> {
-    const category = await this.prisma.category.findUnique({
-      where: { slug },
-      include: {
-        translations: true,
-        parent: true,
-        children: {
-          where: { isActive: true },
-          include: { translations: true },
-          orderBy: [{ order: 'asc' }, { name: 'asc' }],
-        },
-        _count: {
-          select: {
-            postCategories: true,
-          },
-        },
-      },
-    });
+    const category = await this.categoryModel
+      .findOne({ slug })
+      .populate('parentId')
+      .lean();
 
     if (!category || !category.isActive) {
       throw new NotFoundException(`Category with slug '${slug}' not found`);
     }
 
+    const id = category._id.toString();
+    const [children, postCount] = await Promise.all([
+      this.categoryModel
+        .find({ parentId: category._id, isActive: true })
+        .sort({ order: 1, name: 1 })
+        .lean(),
+      this.postModel.countDocuments({ categoryIds: category._id }),
+    ]);
+
     const transformed = this.applyTranslation(category, lang);
-    const translatedChildren = (category.children || []).map((child) =>
-      this.applyTranslation(child, lang),
-    );
+    const translatedChildren = children.map((child) => ({
+      ...this.applyTranslation(child, lang),
+      id: child._id.toString(),
+    }));
 
     return {
-      id: transformed.id,
+      id,
       name: transformed.name,
       slug: transformed.slug,
       description: transformed.description,
@@ -199,11 +221,13 @@ export class CategoriesService {
       imageUrl: transformed.imageUrl,
       order: transformed.order,
       isActive: transformed.isActive,
-      parentId: transformed.parentId,
-      parent: transformed.parent as any,
+      parentId: transformed.parentId
+        ? (transformed.parentId as any)._id?.toString() || String(transformed.parentId)
+        : null,
+      parent: transformed.parentId as any,
       children: translatedChildren as any,
       translations: transformed.translations as any,
-      postCount: transformed._count.postCategories,
+      postCount,
       createdAt: transformed.createdAt,
       updatedAt: transformed.updatedAt,
     };
@@ -213,94 +237,92 @@ export class CategoriesService {
   // ADMIN APIS
   // ==========================================================================
 
-  /**
-   * List all categories for Admin (flat or with child relations).
-   */
   async adminFindAll() {
-    const categories = await this.prisma.category.findMany({
-      include: {
-        translations: true,
-        parent: {
-          select: {
-            id: true,
-            name: true,
-            slug: true,
-          },
-        },
-        _count: {
-          select: {
-            children: true,
-            postCategories: true,
-            categoryAuthors: true,
-          },
-        },
-      },
-      orderBy: [{ order: 'asc' }, { name: 'asc' }],
-    });
+    const [categories, postCountMap, authorCountMap, childCounts] =
+      await Promise.all([
+        this.categoryModel
+          .find()
+          .populate<{ parentId: { _id: any; name: string; slug: string } | null }>(
+            'parentId',
+            'name slug',
+          )
+          .sort({ order: 1, name: 1 })
+          .lean(),
+        this.getPostCountMap(),
+        this.getAuthorCountMap(),
+        this.categoryModel.aggregate<{ _id: unknown; count: number }>([
+          { $match: { parentId: { $ne: null } } },
+          { $group: { _id: '$parentId', count: { $sum: 1 } } },
+        ]),
+      ]);
 
-    return categories.map((cat) => ({
-      id: cat.id,
-      name: cat.name,
-      slug: cat.slug,
-      description: cat.description,
-      iconUrl: cat.iconUrl,
-      imageUrl: cat.imageUrl,
-      order: cat.order,
-      isActive: cat.isActive,
-      parentId: cat.parentId,
-      parent: cat.parent,
-      translations: cat.translations,
-      childrenCount: cat._count.children,
-      postsCount: cat._count.postCategories,
-      authorsCount: cat._count.categoryAuthors,
-      createdAt: cat.createdAt,
-      updatedAt: cat.updatedAt,
-    }));
+    const childCountMap = new Map(childCounts.map((c) => [String(c._id), c.count]));
+
+    return categories.map((cat) => {
+      const id = cat._id.toString();
+      const parentObj = cat.parentId
+        ? {
+            id: cat.parentId._id.toString(),
+            name: cat.parentId.name,
+            slug: cat.parentId.slug,
+          }
+        : null;
+      return {
+        id,
+        name: cat.name,
+        slug: cat.slug,
+        description: cat.description,
+        iconUrl: cat.iconUrl,
+        imageUrl: cat.imageUrl,
+        order: cat.order,
+        isActive: cat.isActive,
+        parentId: parentObj ? parentObj.id : null,
+        parent: parentObj,
+        translations: cat.translations,
+        childrenCount: childCountMap.get(id) ?? 0,
+        postsCount: postCountMap.get(id) ?? 0,
+        authorsCount: authorCountMap.get(id) ?? 0,
+        createdAt: cat.createdAt,
+        updatedAt: cat.updatedAt,
+      };
+    });
   }
 
-  /**
-   * Get single category by ID for Admin.
-   */
   async adminFindById(id: string) {
-    const category = await this.prisma.category.findUnique({
-      where: { id },
-      include: {
-        translations: true,
-        parent: true,
-        children: {
-          include: {
-            translations: true,
-            _count: {
-              select: {
-                postCategories: true,
-              },
-            },
-          },
-          orderBy: [{ order: 'asc' }, { name: 'asc' }],
-        },
-        _count: {
-          select: {
-            postCategories: true,
-            categoryAuthors: true,
-          },
-        },
-      },
-    });
+    const category = await this.categoryModel
+      .findById(id)
+      .populate('parentId')
+      .lean();
 
     if (!category) {
       throw new NotFoundException(`Category with ID '${id}' not found`);
     }
 
+    const [children, postCount, authorCount, postCountMap] = await Promise.all([
+      this.categoryModel
+        .find({ parentId: category._id })
+        .sort({ order: 1, name: 1 })
+        .lean(),
+      this.postModel.countDocuments({ categoryIds: category._id }),
+      this.authorProfileModel.countDocuments({
+        assignedCategoryIds: category._id,
+      }),
+      this.getPostCountMap(),
+    ]);
+
     return {
       ...category,
-      postCount: category._count.postCategories,
-      authorCount: category._count.categoryAuthors,
+      id: category._id.toString(),
+      children: children.map((c) => ({
+        ...c,
+        id: c._id.toString(),
+        postCount: postCountMap.get(c._id.toString()) ?? 0,
+      })),
+      postCount,
+      authorCount,
     };
   }
 
-  /**
-   * Create a new category.
-   */
   async create(dto: CreateCategoryDto, adminId?: string) {
     const targetSlug = dto.slug ? slugify(dto.slug) : slugify(dto.name);
 
@@ -308,57 +330,49 @@ export class CategoriesService {
       throw new BadRequestException('A valid category name or slug is required');
     }
 
-    const existingSlug = await this.prisma.category.findUnique({
-      where: { slug: targetSlug },
-    });
-
+    const existingSlug = await this.categoryModel
+      .findOne({ slug: targetSlug })
+      .lean();
     if (existingSlug) {
       throw new ConflictException(`Category with slug '${targetSlug}' already exists`);
     }
 
     if (dto.parentId) {
-      const parent = await this.prisma.category.findUnique({
-        where: { id: dto.parentId },
-      });
+      const parent = await this.categoryModel.findById(dto.parentId).lean();
       if (!parent) {
         throw new NotFoundException(`Parent category with ID '${dto.parentId}' not found`);
       }
     }
 
-    const category = await this.prisma.category.create({
-      data: {
-        name: dto.name,
-        slug: targetSlug,
-        description: dto.description,
-        iconUrl: dto.iconUrl,
-        imageUrl: dto.imageUrl,
-        parentId: dto.parentId ?? null,
-        order: dto.order ?? 0,
-        isActive: dto.isActive !== undefined ? dto.isActive : true,
-      },
+    const category = await this.categoryModel.create({
+      name: dto.name,
+      slug: targetSlug,
+      description: dto.description ?? null,
+      iconUrl: dto.iconUrl ?? null,
+      imageUrl: dto.imageUrl ?? null,
+      parentId: dto.parentId ?? null,
+      order: dto.order ?? 0,
+      isActive: dto.isActive !== undefined ? dto.isActive : true,
     });
 
-    // Audit log
     await this.logAudit({
       userId: adminId,
       action: 'CATEGORY_CREATED',
       entityType: 'Category',
-      entityId: category.id,
+      entityId: category._id.toString(),
       description: `Category '${category.name}' created with slug '${category.slug}'`,
-      metadata: { name: category.name, slug: category.slug, parentId: category.parentId },
+      metadata: {
+        name: category.name,
+        slug: category.slug,
+        parentId: category.parentId?.toString() ?? null,
+      },
     });
 
-    return category;
+    return category.toJSON();
   }
 
-  /**
-   * Update category details.
-   */
   async update(id: string, dto: UpdateCategoryDto, adminId?: string) {
-    const existing = await this.prisma.category.findUnique({
-      where: { id },
-    });
-
+    const existing = await this.categoryModel.findById(id);
     if (!existing) {
       throw new NotFoundException(`Category with ID '${id}' not found`);
     }
@@ -366,124 +380,107 @@ export class CategoriesService {
     let targetSlug = existing.slug;
     if (dto.slug && dto.slug !== existing.slug) {
       targetSlug = slugify(dto.slug);
-      const conflict = await this.prisma.category.findUnique({
-        where: { slug: targetSlug },
-      });
-      if (conflict && conflict.id !== id) {
+      const conflict = await this.categoryModel
+        .findOne({ slug: targetSlug })
+        .lean();
+      if (conflict && conflict._id.toString() !== id) {
         throw new ConflictException(`Category with slug '${targetSlug}' already exists`);
       }
     }
 
-    // Validate parent hierarchy if parentId is being updated
     if (dto.parentId !== undefined) {
       if (dto.parentId === id) {
         throw new BadRequestException('A category cannot be its own parent');
       }
 
       if (dto.parentId !== null) {
-        const parent = await this.prisma.category.findUnique({
-          where: { id: dto.parentId },
-        });
+        const parent = await this.categoryModel.findById(dto.parentId).lean();
         if (!parent) {
           throw new NotFoundException(`Parent category with ID '${dto.parentId}' not found`);
         }
-
-        // Check for circular inheritance
         await this.assertNoCircularParent(id, dto.parentId);
       }
     }
 
-    const updated = await this.prisma.category.update({
-      where: { id },
-      data: {
-        ...(dto.name && { name: dto.name }),
-        ...(dto.slug && { slug: targetSlug }),
-        ...(dto.description !== undefined && { description: dto.description }),
-        ...(dto.iconUrl !== undefined && { iconUrl: dto.iconUrl }),
-        ...(dto.imageUrl !== undefined && { imageUrl: dto.imageUrl }),
-        ...(dto.parentId !== undefined && { parentId: dto.parentId }),
-        ...(dto.order !== undefined && { order: dto.order }),
-        ...(dto.isActive !== undefined && { isActive: dto.isActive }),
-      },
-      include: {
-        translations: true,
-        parent: true,
-      },
-    });
+    const updated = await this.categoryModel
+      .findByIdAndUpdate(
+        id,
+        {
+          $set: {
+            ...(dto.name && { name: dto.name }),
+            ...(dto.slug && { slug: targetSlug }),
+            ...(dto.description !== undefined && { description: dto.description }),
+            ...(dto.iconUrl !== undefined && { iconUrl: dto.iconUrl }),
+            ...(dto.imageUrl !== undefined && { imageUrl: dto.imageUrl }),
+            ...(dto.parentId !== undefined && { parentId: dto.parentId }),
+            ...(dto.order !== undefined && { order: dto.order }),
+            ...(dto.isActive !== undefined && { isActive: dto.isActive }),
+          },
+        },
+        { new: true },
+      )
+      .populate('parentId');
 
-    // Audit log
     await this.logAudit({
       userId: adminId,
       action: 'CATEGORY_UPDATED',
       entityType: 'Category',
       entityId: id,
-      description: `Category '${updated.name}' updated`,
+      description: `Category '${updated!.name}' updated`,
       metadata: { changes: dto },
     });
 
-    return updated;
+    return updated!.toJSON();
   }
 
-  /**
-   * Toggle category active status.
-   */
   async updateStatus(id: string, isActive: boolean, adminId?: string) {
-    const existing = await this.prisma.category.findUnique({
-      where: { id },
-    });
-
+    const existing = await this.categoryModel.findById(id);
     if (!existing) {
       throw new NotFoundException(`Category with ID '${id}' not found`);
     }
 
-    const updated = await this.prisma.category.update({
-      where: { id },
-      data: { isActive },
-    });
+    const updated = await this.categoryModel.findByIdAndUpdate(
+      id,
+      { $set: { isActive } },
+      { new: true },
+    );
 
     await this.logAudit({
       userId: adminId,
       action: 'CATEGORY_STATUS_CHANGED',
       entityType: 'Category',
       entityId: id,
-      description: `Category '${updated.name}' status changed to ${isActive ? 'ACTIVE' : 'INACTIVE'}`,
+      description: `Category '${updated!.name}' status changed to ${isActive ? 'ACTIVE' : 'INACTIVE'}`,
       metadata: { previousStatus: existing.isActive, newStatus: isActive },
     });
 
-    return updated;
+    return updated!.toJSON();
   }
 
-  /**
-   * Safe delete category: rejects if category contains children or posts.
-   */
   async delete(id: string, adminId?: string) {
-    const category = await this.prisma.category.findUnique({
-      where: { id },
-      include: {
-        children: true,
-        postCategories: true,
-      },
-    });
-
+    const category = await this.categoryModel.findById(id);
     if (!category) {
       throw new NotFoundException(`Category with ID '${id}' not found`);
     }
 
-    if (category.children.length > 0) {
+    const [childrenCount, postCount] = await Promise.all([
+      this.categoryModel.countDocuments({ parentId: category._id }),
+      this.postModel.countDocuments({ categoryIds: category._id }),
+    ]);
+
+    if (childrenCount > 0) {
       throw new BadRequestException(
-        `Cannot delete category '${category.name}' because it contains ${category.children.length} subcategory(ies). Please reassign or delete child categories first, or deactivate this category instead.`,
+        `Cannot delete category '${category.name}' because it contains ${childrenCount} subcategory(ies). Please reassign or delete child categories first, or deactivate this category instead.`,
       );
     }
 
-    if (category.postCategories.length > 0) {
+    if (postCount > 0) {
       throw new BadRequestException(
-        `Cannot delete category '${category.name}' because it contains ${category.postCategories.length} post(s). Deactivate this category instead of deleting to preserve content integrity.`,
+        `Cannot delete category '${category.name}' because it contains ${postCount} post(s). Deactivate this category instead of deleting to preserve content integrity.`,
       );
     }
 
-    await this.prisma.category.delete({
-      where: { id },
-    });
+    await this.categoryModel.deleteOne({ _id: category._id });
 
     await this.logAudit({
       userId: adminId,
@@ -500,36 +497,30 @@ export class CategoriesService {
     };
   }
 
-  /**
-   * Upsert translation for a category.
-   */
   async upsertTranslation(id: string, dto: UpsertTranslationDto, adminId?: string) {
-    const category = await this.prisma.category.findUnique({
-      where: { id },
-    });
-
+    const category = await this.categoryModel.findById(id);
     if (!category) {
       throw new NotFoundException(`Category with ID '${id}' not found`);
     }
 
-    const translation = await this.prisma.categoryTranslation.upsert({
-      where: {
-        categoryId_language: {
-          categoryId: id,
-          language: dto.language.toLowerCase(),
-        },
-      },
-      create: {
-        categoryId: id,
-        language: dto.language.toLowerCase(),
-        name: dto.name,
-        description: dto.description,
-      },
-      update: {
-        name: dto.name,
-        description: dto.description,
-      },
-    });
+    const lang = dto.language.toLowerCase();
+    const existingIdx = category.translations.findIndex(
+      (t) => t.language.toLowerCase() === lang,
+    );
+
+    const translationEntry = {
+      language: lang,
+      name: dto.name,
+      description: dto.description ?? null,
+    };
+
+    if (existingIdx >= 0) {
+      category.translations[existingIdx] = translationEntry;
+    } else {
+      category.translations.push(translationEntry);
+    }
+
+    await category.save();
 
     await this.logAudit({
       userId: adminId,
@@ -540,19 +531,16 @@ export class CategoriesService {
       metadata: { language: dto.language, name: dto.name },
     });
 
-    return translation;
+    return translationEntry;
   }
 
-  /**
-   * Dashboard statistics for categories.
-   */
   async getCategoryStats(): Promise<CategoryStatsDto> {
     const [total, active, inactive, parentCount, childCount] = await Promise.all([
-      this.prisma.category.count(),
-      this.prisma.category.count({ where: { isActive: true } }),
-      this.prisma.category.count({ where: { isActive: false } }),
-      this.prisma.category.count({ where: { parentId: null } }),
-      this.prisma.category.count({ where: { parentId: { not: null } } }),
+      this.categoryModel.countDocuments(),
+      this.categoryModel.countDocuments({ isActive: true }),
+      this.categoryModel.countDocuments({ isActive: false }),
+      this.categoryModel.countDocuments({ parentId: null }),
+      this.categoryModel.countDocuments({ parentId: { $ne: null } }),
     ]);
 
     return {
@@ -564,16 +552,18 @@ export class CategoriesService {
     };
   }
 
-  /**
-   * Helper to ensure no circular parent-child relationships.
-   */
-  private async assertNoCircularParent(categoryId: string, candidateParentId: string): Promise<void> {
+  private async assertNoCircularParent(
+    categoryId: string,
+    candidateParentId: string,
+  ): Promise<void> {
     let currentParentId: string | null = candidateParentId;
     const visited = new Set<string>();
 
     while (currentParentId) {
       if (currentParentId === categoryId) {
-        throw new BadRequestException('Circular parent-child relationship detected. A category cannot be a child of its own descendant.');
+        throw new BadRequestException(
+          'Circular parent-child relationship detected. A category cannot be a child of its own descendant.',
+        );
       }
 
       if (visited.has(currentParentId)) {
@@ -581,19 +571,17 @@ export class CategoriesService {
       }
       visited.add(currentParentId);
 
-      const parentRecord: { parentId: string | null } | null =
-        await this.prisma.category.findUnique({
-          where: { id: currentParentId },
-          select: { parentId: true },
-        });
+      const parentRecord: { parentId?: unknown } | null = await this.categoryModel
+        .findById(currentParentId)
+        .select('parentId')
+        .lean();
 
-      currentParentId = parentRecord?.parentId ?? null;
+      currentParentId = parentRecord?.parentId
+        ? parentRecord.parentId.toString()
+        : null;
     }
   }
 
-  /**
-   * Helper to record audit logs safely.
-   */
   private async logAudit(params: {
     userId?: string;
     action: string;
@@ -603,15 +591,13 @@ export class CategoriesService {
     metadata?: Record<string, any>;
   }) {
     try {
-      await this.prisma.auditLog.create({
-        data: {
-          userId: params.userId ?? null,
-          action: params.action,
-          entityType: params.entityType,
-          entityId: params.entityId,
-          description: params.description,
-          metadata: params.metadata ?? {},
-        },
+      await this.auditLogModel.create({
+        userId: params.userId ?? null,
+        action: params.action,
+        entityType: params.entityType,
+        entityId: params.entityId,
+        description: params.description,
+        metadata: params.metadata ?? {},
       });
     } catch {
       // Audit log failures should not fail the main business transaction

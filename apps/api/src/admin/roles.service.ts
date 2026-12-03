@@ -4,215 +4,179 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { PrismaService } from '../database/prisma.service.js';
+import { InjectConnection, InjectModel } from '@nestjs/mongoose';
+import type { Connection, Model } from 'mongoose';
 import { SystemRole } from '../auth/constants/rbac.constants.js';
+import { AccountStatus } from '../database/enums.js';
+import {
+  AuditLog,
+  AuditLogDocument,
+  Permission,
+  PermissionDocument,
+  Role,
+  RoleDocument,
+  User,
+  UserDocument,
+} from '../database/schemas/auth.schema.js';
 
 @Injectable()
 export class RolesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    @InjectModel(Role.name) private readonly roleModel: Model<RoleDocument>,
+    @InjectModel(Permission.name)
+    private readonly permissionModel: Model<PermissionDocument>,
+    @InjectModel(User.name) private readonly userModel: Model<UserDocument>,
+    @InjectModel(AuditLog.name)
+    private readonly auditLogModel: Model<AuditLogDocument>,
+    @InjectConnection() private readonly connection: Connection,
+  ) {}
 
-  /**
-   * List all roles with permissions and user count.
-   */
   async findAllRoles() {
-    const roles = await this.prisma.role.findMany({
-      include: {
-        rolePermissions: {
-          include: {
-            permission: true,
-          },
-        },
-        _count: {
-          select: {
-            userRoles: true,
-          },
-        },
-      },
-      orderBy: { name: 'asc' },
-    });
+    const roles = await this.roleModel
+      .find()
+      .populate<{ permissionIds: PermissionDocument[] }>('permissionIds')
+      .sort({ name: 1 });
+
+    const counts = await this.userModel.aggregate<{ _id: unknown; count: number }>([
+      { $unwind: '$roleIds' },
+      { $group: { _id: '$roleIds', count: { $sum: 1 } } },
+    ]);
+    const countMap = new Map(counts.map((c) => [String(c._id), c.count]));
 
     return roles.map((role) => ({
-      id: role.id,
+      id: role._id.toString(),
       name: role.name,
       description: role.description,
       isSystem: role.isSystem,
-      permissions: role.rolePermissions.map((rp) => ({
-        id: rp.permission.id,
-        name: rp.permission.name,
-        description: rp.permission.description,
-        module: rp.permission.module,
+      permissions: (role.permissionIds || []).map((p) => ({
+        id: p._id.toString(),
+        name: p.name,
+        description: p.description,
+        module: p.module,
       })),
-      userCount: role._count.userRoles,
+      userCount: countMap.get(role._id.toString()) ?? 0,
       createdAt: role.createdAt,
     }));
   }
 
-  /**
-   * Find a role by its ID.
-   */
   async findRoleById(id: string) {
-    const role = await this.prisma.role.findUnique({
-      where: { id },
-      include: {
-        rolePermissions: {
-          include: {
-            permission: true,
-          },
-        },
-        _count: {
-          select: {
-            userRoles: true,
-          },
-        },
-      },
-    });
+    const role = await this.roleModel
+      .findById(id)
+      .populate<{ permissionIds: PermissionDocument[] }>('permissionIds');
 
     if (!role) {
       throw new NotFoundException(`Role with ID '${id}' not found`);
     }
 
+    const userCount = await this.userModel.countDocuments({ roleIds: role._id });
+
     return {
-      id: role.id,
+      id: role._id.toString(),
       name: role.name,
       description: role.description,
       isSystem: role.isSystem,
-      permissions: role.rolePermissions.map((rp) => ({
-        id: rp.permission.id,
-        name: rp.permission.name,
-        description: rp.permission.description,
-        module: rp.permission.module,
+      permissions: (role.permissionIds || []).map((p) => ({
+        id: p._id.toString(),
+        name: p.name,
+        description: p.description,
+        module: p.module,
       })),
-      userCount: role._count.userRoles,
+      userCount,
       createdAt: role.createdAt,
     };
   }
 
-  /**
-   * List all permissions grouped by module.
-   */
   async findAllPermissions() {
-    return this.prisma.permission.findMany({
-      orderBy: [{ module: 'asc' }, { name: 'asc' }],
-    });
+    const perms = await this.permissionModel
+      .find()
+      .sort({ module: 1, name: 1 });
+    return perms.map((p) => ({
+      id: p._id.toString(),
+      name: p.name,
+      description: p.description,
+      module: p.module,
+      createdAt: p.createdAt,
+      updatedAt: p.updatedAt,
+    }));
   }
 
-  /**
-   * Assign a role to a user.
-   */
-  async assignRoleToUser(
-    userId: string,
-    roleId: string,
-    assignedBy: string,
-  ) {
-    // 1. Verify user exists
-    const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-    });
+  async assignRoleToUser(userId: string, roleId: string, assignedBy: string) {
+    const user = await this.userModel.findById(userId);
     if (!user) {
       throw new NotFoundException(`User with ID '${userId}' not found`);
     }
 
-    // 2. Verify role exists
-    const role = await this.prisma.role.findUnique({
-      where: { id: roleId },
-    });
+    const role = await this.roleModel.findById(roleId);
     if (!role) {
       throw new NotFoundException(`Role with ID '${roleId}' not found`);
     }
 
-    // 3. Check if assignment already exists
-    const existingAssignment = await this.prisma.userRole.findUnique({
-      where: {
-        userId_roleId: {
-          userId,
-          roleId,
-        },
-      },
-    });
-    if (existingAssignment) {
-      throw new ConflictException(
-        `User is already assigned to role '${role.name}'`,
-      );
+    const alreadyAssigned = user.roleIds.some((r) => r.toString() === role._id.toString());
+    if (alreadyAssigned) {
+      throw new ConflictException(`User is already assigned to role '${role.name}'`);
     }
 
-    // 4. Assign role and record audit log in a transaction
-    return this.prisma.$transaction(async (tx) => {
-      const userRole = await tx.userRole.create({
-        data: {
-          userId,
-          roleId,
-          assignedBy,
-        },
-        include: {
-          role: true,
-        },
-      });
+    const session = await this.connection.startSession();
+    try {
+      await session.withTransaction(async () => {
+        await this.userModel.updateOne(
+          { _id: user._id },
+          { $addToSet: { roleIds: role._id } },
+          { session },
+        );
 
-      await tx.auditLog.create({
-        data: {
-          userId: assignedBy,
-          action: 'ROLE_ASSIGNED',
-          entityType: 'UserRole',
-          entityId: userRole.id,
-          description: `Assigned role '${role.name}' to user '${user.email}'`,
-          metadata: {
-            targetUserId: userId,
-            targetUserEmail: user.email,
-            roleId,
-            roleName: role.name,
-            assignedBy,
-          },
-        },
+        await this.auditLogModel.create(
+          [
+            {
+              userId: assignedBy,
+              action: 'ROLE_ASSIGNED',
+              entityType: 'UserRole',
+              entityId: `${user._id.toString()}:${role._id.toString()}`,
+              description: `Assigned role '${role.name}' to user '${user.email}'`,
+              metadata: {
+                targetUserId: userId,
+                targetUserEmail: user.email,
+                roleId,
+                roleName: role.name,
+                assignedBy,
+              },
+            },
+          ],
+          { session },
+        );
       });
+    } finally {
+      await session.endSession();
+    }
 
-      return {
-        message: `Role '${role.name}' successfully assigned to user`,
-        userRole: {
-          id: userRole.id,
-          userId: userRole.userId,
-          roleId: userRole.roleId,
-          roleName: userRole.role.name,
-          assignedAt: userRole.assignedAt,
-        },
-      };
-    });
+    return {
+      message: `Role '${role.name}' successfully assigned to user`,
+      userRole: {
+        id: `${user._id.toString()}:${role._id.toString()}`,
+        userId: user._id.toString(),
+        roleId: role._id.toString(),
+        roleName: role.name,
+        assignedAt: new Date(),
+      },
+    };
   }
 
-  /**
-   * Revoke a role from a user.
-   */
-  async revokeRoleFromUser(
-    userId: string,
-    roleId: string,
-    revokedBy: string,
-  ) {
-    // 1. Verify assignment exists
-    const userRole = await this.prisma.userRole.findUnique({
-      where: {
-        userId_roleId: {
-          userId,
-          roleId,
-        },
-      },
-      include: {
-        role: true,
-        user: true,
-      },
-    });
+  async revokeRoleFromUser(userId: string, roleId: string, revokedBy: string) {
+    const user = await this.userModel.findById(userId);
+    const role = await this.roleModel.findById(roleId);
 
-    if (!userRole) {
+    const hasRole =
+      user && role && user.roleIds.some((r) => r.toString() === role._id.toString());
+    if (!user || !role || !hasRole) {
       throw new NotFoundException(
         `Role assignment not found for user '${userId}' and role '${roleId}'`,
       );
     }
 
-    // 2. Prevent accidental removal of the last active Super Admin!
-    if (userRole.role.name === SystemRole.SUPER_ADMIN) {
-      const activeSuperAdminsCount = await this.prisma.userRole.count({
-        where: {
-          role: { name: SystemRole.SUPER_ADMIN },
-          user: { status: 'ACTIVE' },
-        },
+    if (role.name === SystemRole.SUPER_ADMIN) {
+      const activeSuperAdminsCount = await this.userModel.countDocuments({
+        roleIds: role._id,
+        status: AccountStatus.ACTIVE,
       });
 
       if (activeSuperAdminsCount <= 1) {
@@ -222,37 +186,41 @@ export class RolesService {
       }
     }
 
-    // 3. Remove role and record audit log in a transaction
-    return this.prisma.$transaction(async (tx) => {
-      await tx.userRole.delete({
-        where: {
-          userId_roleId: {
-            userId,
-            roleId,
-          },
-        },
-      });
+    const session = await this.connection.startSession();
+    try {
+      await session.withTransaction(async () => {
+        await this.userModel.updateOne(
+          { _id: user._id },
+          { $pull: { roleIds: role._id } },
+          { session },
+        );
 
-      await tx.auditLog.create({
-        data: {
-          userId: revokedBy,
-          action: 'ROLE_REVOKED',
-          entityType: 'UserRole',
-          entityId: userRole.id,
-          description: `Revoked role '${userRole.role.name}' from user '${userRole.user.email}'`,
-          metadata: {
-            targetUserId: userId,
-            targetUserEmail: userRole.user.email,
-            roleId,
-            roleName: userRole.role.name,
-            revokedBy,
-          },
-        },
+        await this.auditLogModel.create(
+          [
+            {
+              userId: revokedBy,
+              action: 'ROLE_REVOKED',
+              entityType: 'UserRole',
+              entityId: `${user._id.toString()}:${role._id.toString()}`,
+              description: `Revoked role '${role.name}' from user '${user.email}'`,
+              metadata: {
+                targetUserId: userId,
+                targetUserEmail: user.email,
+                roleId,
+                roleName: role.name,
+                revokedBy,
+              },
+            },
+          ],
+          { session },
+        );
       });
+    } finally {
+      await session.endSession();
+    }
 
-      return {
-        message: `Role '${userRole.role.name}' successfully revoked from user`,
-      };
-    });
+    return {
+      message: `Role '${role.name}' successfully revoked from user`,
+    };
   }
 }

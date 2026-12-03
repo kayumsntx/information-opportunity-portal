@@ -3,7 +3,7 @@ import {
   IsOptional,
   IsEnum,
   IsBoolean,
-  IsUUID,
+  IsMongoId,
   IsInt,
   Min,
   Max,
@@ -12,7 +12,7 @@ import {
   IsArray,
 } from 'class-validator';
 import { Type } from 'class-transformer';
-import { GroupVisibility, JoinRequestStatus } from '../../generated/prisma/enums.js';
+import { GroupVisibility, JoinRequestStatus } from '../../database/enums.js';
 
 export class CreateGroupDto {
   @IsString()
@@ -103,7 +103,7 @@ export class GroupQueryDto {
 }
 
 export class InviteUserDto {
-  @IsUUID()
+  @IsMongoId()
   inviteeId!: string;
 }
 
@@ -120,12 +120,12 @@ export class ReviewJoinRequestDto {
 }
 
 export class AssignModeratorDto {
-  @IsUUID()
+  @IsMongoId()
   userId!: string;
 }
 
 export class MuteMemberDto {
-  @IsUUID()
+  @IsMongoId()
   userId!: string;
 
   @Type(() => Number)
@@ -141,7 +141,7 @@ export class MuteMemberDto {
 }
 
 export class BanMemberDto {
-  @IsUUID()
+  @IsMongoId()
   userId!: string;
 
   @IsOptional()
@@ -151,7 +151,7 @@ export class BanMemberDto {
 }
 
 export class TransferOwnershipDto {
-  @IsUUID()
+  @IsMongoId()
   newOwnerId!: string;
 }
 
@@ -162,12 +162,12 @@ export class SendGroupMessageDto {
   content!: string;
 
   @IsOptional()
-  @IsUUID()
+  @IsMongoId()
   replyToId?: string;
 
   @IsOptional()
   @IsArray()
-  @IsUUID('all', { each: true })
+  @IsMongoId({ each: true })
   attachmentIds?: string[];
 }
 

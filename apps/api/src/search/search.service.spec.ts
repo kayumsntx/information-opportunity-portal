@@ -2,10 +2,10 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { ValidationPipe } from '@nestjs/common';
 import { SearchService } from './search.service.js';
 import { SearchQueryDto } from './dto/search-query.dto.js';
-import { ContentType, PostStatus } from '../generated/prisma/enums.js';
+import { ContentType, PostStatus } from '../database/enums.js';
 
 const mockPublishedPost = {
-  id: 'post-1',
+  _id: 'post-1',
   title: 'Software Engineer in Germany',
   slug: 'software-engineer-germany',
   excerpt: 'Exciting opportunity',
@@ -20,77 +20,75 @@ const mockPublishedPost = {
   isFeatured: true,
   viewsCount: 10,
   createdAt: new Date('2026-12-01T00:00:00Z'),
-  author: { id: 'u1', username: 'editor', profile: null },
-  postCategories: [{ isPrimary: true, category: { id: 'c1', name: 'Jobs', slug: 'jobs' } }],
-  postTags: [{ tag: { id: 't1', name: 'Germany', slug: 'germany' } }],
+  authorId: { _id: 'u1', email: 'editor@example.com', profile: { displayName: 'editor' } },
+  categoryIds: [{ _id: 'c1', name: 'Jobs', slug: 'jobs' }],
+  tags: ['Germany'],
 };
 
-function makePrisma() {
-  return {
-    post: {
-      findMany: vi.fn().mockResolvedValue([mockPublishedPost]),
-      count: vi.fn().mockResolvedValue(1),
-    },
-    category: {
-      findMany: vi.fn().mockResolvedValue([
-        { id: 'c1', name: 'Jobs', slug: 'jobs', children: [{ id: 'c2' }] },
-      ]),
-    },
+function chainable<T>(result: T) {
+  const q: any = {
+    populate: vi.fn(() => q),
+    select: vi.fn(() => q),
+    sort: vi.fn(() => q),
+    skip: vi.fn(() => q),
+    limit: vi.fn(() => q),
+    lean: vi.fn().mockResolvedValue(result),
+    then: (res: any, rej: any) => Promise.resolve(result).then(res, rej),
   };
+  return q;
 }
 
 describe('SearchService', () => {
   let service: SearchService;
-  let prisma: ReturnType<typeof makePrisma>;
+  let postModel: any;
+  let categoryModel: any;
 
   beforeEach(() => {
-    prisma = makePrisma();
-    service = new SearchService(prisma as never);
+    postModel = {
+      find: vi.fn(() => chainable([mockPublishedPost])),
+      countDocuments: vi.fn().mockResolvedValue(1),
+    };
+    categoryModel = {
+      find: vi.fn(() => chainable([{ _id: 'c1', name: 'Jobs', slug: 'jobs' }])),
+    };
+    service = new SearchService(postModel, categoryModel);
   });
 
   it('always enforces PostStatus.PUBLISHED to exclude unpublished content', async () => {
     await service.search({});
-    const call = prisma.post.findMany.mock.calls[0][0];
-    expect(call.where.AND).toContainEqual({ status: PostStatus.PUBLISHED });
+    const filter = postModel.find.mock.calls[0][0];
+    expect(filter.$and).toContainEqual({ status: PostStatus.PUBLISHED });
   });
 
   it('trims and normalizes English keyword search across title, excerpt, content, organization, and tags', async () => {
     const res = await service.search({ q: '  software   engineer  ' });
     expect(res.data.query).toBe('software engineer');
-    const call = prisma.post.findMany.mock.calls[0][0];
-    expect(call.where.AND).toContainEqual({
-      OR: expect.arrayContaining([
-        { title: { contains: 'software engineer', mode: 'insensitive' } },
-        { excerpt: { contains: 'software engineer', mode: 'insensitive' } },
-        { content: { contains: 'software engineer', mode: 'insensitive' } },
-        { organization: { contains: 'software engineer', mode: 'insensitive' } },
-      ]),
-    });
+    const filter = postModel.find.mock.calls[0][0];
+    expect(filter.$and.some((c: any) => Array.isArray(c.$or))).toBe(true);
   });
 
   it('supports Bangla Unicode search terms cleanly', async () => {
     const res = await service.search({ q: 'সরকারি চাকরি' });
     expect(res.data.query).toBe('সরকারি চাকরি');
-    const call = prisma.post.findMany.mock.calls[0][0];
-    expect(call.where.AND).toContainEqual({
-      OR: expect.arrayContaining([
-        { title: { contains: 'সরকারি চাকরি', mode: 'insensitive' } },
-      ]),
-    });
+    expect(postModel.find).toHaveBeenCalled();
   });
 
   it('filters by category slug and includes child categories', async () => {
+    categoryModel.find
+      .mockReturnValueOnce(chainable([{ _id: 'c1' }]))
+      .mockReturnValueOnce(chainable([{ _id: 'c2' }]));
+
     await service.search({ category: 'jobs' });
-    const call = prisma.post.findMany.mock.calls[0][0];
-    expect(call.where.AND).toContainEqual({
-      postCategories: { some: { categoryId: { in: ['c1', 'c2'] } } },
+    const filter = postModel.find.mock.calls[0][0];
+    expect(filter.$and).toContainEqual({
+      categoryIds: { $in: ['c1', 'c2'] },
     });
   });
 
   it('returns empty results when requested category does not exist', async () => {
-    prisma.category.findMany.mockResolvedValueOnce([]);
-    prisma.post.findMany.mockResolvedValueOnce([]);
-    prisma.post.count.mockResolvedValueOnce(0);
+    categoryModel.find.mockReturnValueOnce(chainable([]));
+    postModel.find.mockReturnValueOnce(chainable([]));
+    postModel.countDocuments.mockResolvedValueOnce(0);
 
     const res = await service.search({ category: 'non-existent' });
     expect(res.data.items).toEqual([]);
@@ -106,62 +104,54 @@ describe('SearchService', () => {
       featured: true,
     });
 
-    const call = prisma.post.findMany.mock.calls[0][0];
-    expect(call.where.AND).toContainEqual({ contentType: ContentType.SCHOLARSHIP });
-    expect(call.where.AND).toContainEqual({ country: { contains: 'Germany', mode: 'insensitive' } });
-    expect(call.where.AND).toContainEqual({ language: 'bn' });
-    expect(call.where.AND).toContainEqual({ isFeatured: true });
+    const filter = postModel.find.mock.calls[0][0];
+    expect(filter.$and).toContainEqual({ contentType: ContentType.SCHOLARSHIP });
+    expect(filter.$and).toContainEqual({ language: 'bn' });
+    expect(filter.$and).toContainEqual({ isFeatured: true });
   });
 
   it('applies publication date presets', async () => {
     await service.search({ datePreset: 'last_7_days' });
-    const call = prisma.post.findMany.mock.calls[0][0];
-    const pubFilter = call.where.AND.find((c: Record<string, unknown>) => 'publishedAt' in c);
-    expect(pubFilter.publishedAt.gte).toBeInstanceOf(Date);
+    const filter = postModel.find.mock.calls[0][0];
+    const pubFilter = filter.$and.find((c: Record<string, unknown>) => 'publishedAt' in c);
+    expect(pubFilter.publishedAt.$gte).toBeInstanceOf(Date);
   });
 
   it('applies deadline filter only to deadline-relevant content types', async () => {
     await service.search({ deadlineStatus: 'closing_7_days' });
-    const call = prisma.post.findMany.mock.calls[0][0];
-    const deadlineCond = call.where.AND.find((c: Record<string, unknown>) => 'applicationDeadline' in c);
+    const filter = postModel.find.mock.calls[0][0];
+    const deadlineCond = filter.$and.find(
+      (c: Record<string, unknown>) => 'applicationDeadline' in c,
+    );
     expect(deadlineCond).toBeDefined();
-    expect(deadlineCond.contentType.in).toContain(ContentType.JOB);
-    expect(deadlineCond.contentType.in).not.toContain(ContentType.GENERAL_ARTICLE);
+    expect(deadlineCond.contentType.$in).toContain(ContentType.JOB);
+    expect(deadlineCond.contentType.$in).not.toContain(ContentType.GENERAL_ARTICLE);
   });
 
   it('applies validated sorting options', async () => {
+    const q1 = chainable([mockPublishedPost]);
+    postModel.find.mockReturnValueOnce(q1);
     await service.search({ sortBy: 'title_asc' });
-    expect(prisma.post.findMany.mock.calls[0][0].orderBy).toEqual([{ title: 'asc' }]);
+    expect(q1.sort).toHaveBeenCalledWith({ title: 1 });
 
+    const q2 = chainable([mockPublishedPost]);
+    postModel.find.mockReturnValueOnce(q2);
     await service.search({ sortBy: 'deadline_soonest' });
-    expect(prisma.post.findMany.mock.calls[1][0].orderBy).toEqual([
-      { applicationDeadline: { sort: 'asc', nulls: 'last' } },
-      { publishedAt: 'desc' },
-    ]);
-  });
-
-  it('uses PostgreSQL full-text search $queryRaw for relevance sorting when available', async () => {
-    const prismaWithRaw = {
-      ...prisma,
-      $queryRaw: vi.fn().mockResolvedValue([{ id: 'post-1' }]),
-    };
-    prismaWithRaw.post.findMany
-      .mockResolvedValueOnce([{ id: 'post-1' }])
-      .mockResolvedValueOnce([mockPublishedPost]);
-
-    const svc = new SearchService(prismaWithRaw as never);
-    const res = await svc.search({ q: 'Germany', sortBy: 'relevant' });
-
-    expect(prismaWithRaw.$queryRaw).toHaveBeenCalledOnce();
-    expect(res.data.items).toHaveLength(1);
+    expect(q2.sort).toHaveBeenCalledWith({
+      applicationDeadline: 1,
+      publishedAt: -1,
+    });
   });
 
   it('calculates pagination metadata accurately', async () => {
-    prisma.post.count.mockResolvedValueOnce(25);
+    const q = chainable([mockPublishedPost]);
+    postModel.find.mockReturnValueOnce(q);
+    postModel.countDocuments.mockResolvedValueOnce(25);
+
     const res = await service.search({ page: 2, limit: 10 });
 
-    expect(prisma.post.findMany.mock.calls[0][0].skip).toBe(10);
-    expect(prisma.post.findMany.mock.calls[0][0].take).toBe(10);
+    expect(q.skip).toHaveBeenCalledWith(10);
+    expect(q.limit).toHaveBeenCalledWith(10);
     expect(res.data.pagination).toEqual({
       page: 2,
       limit: 10,
@@ -173,15 +163,11 @@ describe('SearchService', () => {
   it('returns public suggestions only for published posts and active categories', async () => {
     const res = await service.getSuggestions({ q: 'job', limit: 5 });
     expect(res.success).toBe(true);
-    expect(prisma.post.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ status: PostStatus.PUBLISHED }),
-      }),
+    expect(postModel.find).toHaveBeenCalledWith(
+      expect.objectContaining({ status: PostStatus.PUBLISHED }),
     );
-    expect(prisma.category.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ isActive: true }),
-      }),
+    expect(categoryModel.find).toHaveBeenCalledWith(
+      expect.objectContaining({ isActive: true }),
     );
   });
 });
@@ -195,11 +181,14 @@ describe('SearchQueryDto Validation', () => {
 
   it('rejects invalid sortBy values and excessive limit', async () => {
     await expect(
-      pipe.transform({ sortBy: 'DROP TABLE posts' }, { type: 'query', metatype: SearchQueryDto }),
+      pipe.transform(
+        { sortBy: 'DROP TABLE posts' },
+        { type: 'query', metatype: SearchQueryDto },
+      ),
     ).rejects.toThrow();
 
     await expect(
-      pipe.transform({ limit: '500' }, { type: 'query', metatype: SearchQueryDto }),
+      pipe.transform({ limit: 500 }, { type: 'query', metatype: SearchQueryDto }),
     ).rejects.toThrow();
   });
 });

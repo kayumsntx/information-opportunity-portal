@@ -2,65 +2,107 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import { AdvertisementsService } from './advertisements.service.js';
 import { AdminAdvertisementsController } from './admin-advertisements.controller.js';
-import { AdCampaignStatus, AdPlacementKey, AdProviderType } from '../generated/prisma/enums.js';
+import {
+  AdCampaignStatus,
+  AdPlacementKey,
+  AdProviderType,
+} from '../database/enums.js';
 import { ROLES_KEY } from '../auth/decorators/roles.decorator.js';
 import { SystemRole } from '../auth/constants/rbac.constants.js';
 
-function makePrisma() {
-  return {
-    advertisementSettings: {
-      findFirst: vi.fn().mockResolvedValue({
-        id: 'set-1',
-        adsEnabled: true,
-        consentRequired: true,
-        adsTxtContent: 'google.com, pub-1234567890123456, DIRECT, f08c47fec0942fa0',
-        excludedPaths: ['/chat', '/community/groups'],
-      }),
-      create: vi.fn().mockResolvedValue({ id: 'set-1', adsEnabled: false }),
-      update: vi.fn().mockResolvedValue({ id: 'set-1', adsEnabled: true }),
-    },
-    advertisementProvider: {
-      findUnique: vi.fn().mockResolvedValue({
-        id: 'prov-1',
-        type: AdProviderType.GOOGLE_ADSENSE,
-        isEnabled: true,
-        adsenseClientId: 'ca-pub-1234567890123456',
-        autoAdsEnabled: false,
-        configJson: { secretInternalNote: 'do-not-expose' },
-      }),
-      findMany: vi.fn().mockResolvedValue([]),
-      upsert: vi.fn().mockResolvedValue({ id: 'prov-1', type: AdProviderType.GOOGLE_ADSENSE, isEnabled: true }),
-    },
-    adPlacement: {
-      findUnique: vi.fn().mockResolvedValue(null),
-      findMany: vi.fn().mockResolvedValue([]),
-      create: vi.fn().mockResolvedValue({ id: 'pl-1', placementKey: AdPlacementKey.HOMEPAGE_TOP }),
-      update: vi.fn().mockResolvedValue({ id: 'pl-1' }),
-      delete: vi.fn().mockResolvedValue({ id: 'pl-1' }),
-    },
-    adCampaign: {
-      findUnique: vi.fn().mockResolvedValue(null),
-      findMany: vi.fn().mockResolvedValue([]),
-      create: vi.fn().mockResolvedValue({ id: 'camp-1', title: 'Spring Campaign' }),
-      groupBy: vi.fn().mockResolvedValue([{ status: AdCampaignStatus.ACTIVE, _count: { id: 2 } }]),
-    },
-    auditLog: {
-      create: vi.fn().mockResolvedValue({}),
-    },
+function chainable<T>(result: T) {
+  const q: any = {
+    populate: vi.fn(() => q),
+    sort: vi.fn(() => q),
+    limit: vi.fn(() => q),
+    lean: vi.fn().mockResolvedValue(result),
+    then: (res: any, rej: any) => Promise.resolve(result).then(res, rej),
   };
+  return q;
 }
 
 describe('AdvertisementsService', () => {
   let service: AdvertisementsService;
-  let prisma: ReturnType<typeof makePrisma>;
+  let settingsModel: any;
+  let providerModel: any;
+  let placementModel: any;
+  let campaignModel: any;
+  let auditLogModel: any;
 
   beforeEach(() => {
-    prisma = makePrisma();
-    service = new AdvertisementsService(prisma as never);
+    settingsModel = {
+      findOne: vi.fn(() =>
+        chainable({
+          _id: 'set-1',
+          adsEnabled: true,
+          consentRequired: true,
+          adsTxtContent:
+            'google.com, pub-1234567890123456, DIRECT, f08c47fec0942fa0',
+          excludedPaths: ['/chat', '/community/groups'],
+        }),
+      ),
+      create: vi.fn().mockResolvedValue({
+        toJSON: () => ({ id: 'set-1', adsEnabled: false }),
+      }),
+      findByIdAndUpdate: vi.fn(() =>
+        chainable({ _id: 'set-1', adsEnabled: true }),
+      ),
+    };
+    providerModel = {
+      findOne: vi.fn(() =>
+        chainable({
+          _id: 'prov-1',
+          type: AdProviderType.GOOGLE_ADSENSE,
+          isEnabled: true,
+          adsenseClientId: 'ca-pub-1234567890123456',
+          autoAdsEnabled: false,
+          config: { secretInternalNote: 'do-not-expose' },
+        }),
+      ),
+      find: vi.fn(() => chainable([])),
+      findOneAndUpdate: vi.fn(() =>
+        chainable({
+          _id: 'prov-1',
+          type: AdProviderType.GOOGLE_ADSENSE,
+          isEnabled: true,
+        }),
+      ),
+    };
+    placementModel = {
+      findOne: vi.fn(() => chainable(null)),
+      findById: vi.fn(() => chainable(null)),
+      find: vi.fn(() => chainable([])),
+      create: vi.fn().mockResolvedValue({
+        _id: 'pl-1',
+        placementKey: AdPlacementKey.HOMEPAGE_TOP,
+        toJSON: () => ({ id: 'pl-1', placementKey: AdPlacementKey.HOMEPAGE_TOP }),
+      }),
+    };
+    campaignModel = {
+      find: vi.fn(() => chainable([])),
+      create: vi.fn().mockResolvedValue({
+        _id: 'camp-1',
+        title: 'Spring Campaign',
+      }),
+      aggregate: vi
+        .fn()
+        .mockResolvedValue([{ _id: AdCampaignStatus.ACTIVE, count: 2 }]),
+    };
+    auditLogModel = {
+      create: vi.fn().mockResolvedValue({}),
+    };
+
+    service = new AdvertisementsService(
+      settingsModel,
+      providerModel,
+      placementModel,
+      campaignModel,
+      auditLogModel,
+    );
   });
 
   it('prevents duplicate placement keys', async () => {
-    prisma.adPlacement.findUnique.mockResolvedValueOnce({ id: 'existing' });
+    placementModel.findOne.mockReturnValueOnce(chainable({ _id: 'existing' }));
     await expect(
       service.createPlacement(
         {
@@ -73,7 +115,7 @@ describe('AdvertisementsService', () => {
     ).rejects.toThrow(ConflictException);
   });
 
-  it('does not expose private configJson in public config', async () => {
+  it('does not expose private config in public config', async () => {
     const cfg = await service.getPublicConfig();
     expect(cfg.adsense.clientId).toBe('ca-pub-1234567890123456');
     expect(JSON.stringify(cfg)).not.toContain('secretInternalNote');
@@ -81,16 +123,15 @@ describe('AdvertisementsService', () => {
   });
 
   it('returns empty placements when adsEnabled is false', async () => {
-    prisma.advertisementSettings.findFirst.mockResolvedValueOnce({
-      id: 'set-1',
-      adsEnabled: false,
-    });
+    settingsModel.findOne.mockReturnValueOnce(
+      chainable({ _id: 'set-1', adsEnabled: false }),
+    );
     const placements = await service.getPublicPlacements();
     expect(placements).toEqual([]);
   });
 
   it('rejects invalid campaign dates (endDate <= startDate)', async () => {
-    prisma.adPlacement.findUnique.mockResolvedValueOnce({ id: 'pl-1' });
+    placementModel.findById.mockReturnValueOnce(chainable({ _id: 'pl-1' }));
     await expect(
       service.createCampaign(
         {
@@ -109,7 +150,7 @@ describe('AdvertisementsService', () => {
   });
 
   it('rejects unsafe javascript: destination URLs', async () => {
-    prisma.adPlacement.findUnique.mockResolvedValueOnce({ id: 'pl-1' });
+    placementModel.findById.mockReturnValueOnce(chainable({ _id: 'pl-1' }));
     await expect(
       service.createCampaign(
         {
@@ -128,17 +169,23 @@ describe('AdvertisementsService', () => {
   });
 
   it('strips script tags and event handlers from sanitizedHtml', () => {
-    const clean = service.sanitizeHtml('<div onclick="alert(1)"><script>evil()</script>Hello</div>');
+    const clean = service.sanitizeHtml(
+      '<div onclick="alert(1)"><script>evil()</script>Hello</div>',
+    );
     expect(clean).not.toContain('<script>');
     expect(clean).not.toContain('onclick');
     expect(clean).toContain('Hello');
   });
 
   it('validates ads.txt format and rejects malformed or injected lines', () => {
-    const valid = service.validateAdsTxt('google.com, pub-1234567890123456, DIRECT, f08c47fec0942fa0');
+    const valid = service.validateAdsTxt(
+      'google.com, pub-1234567890123456, DIRECT, f08c47fec0942fa0',
+    );
     expect(valid).toContain('google.com');
 
-    expect(() => service.validateAdsTxt('<script>alert(1)</script>')).toThrow(BadRequestException);
+    expect(() => service.validateAdsTxt('<script>alert(1)</script>')).toThrow(
+      BadRequestException,
+    );
   });
 
   it('requires SUPER_ADMIN role on AdminAdvertisementsController', () => {

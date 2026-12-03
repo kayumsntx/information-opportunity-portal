@@ -1,19 +1,9 @@
 import 'dotenv/config';
-import pg from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
 import * as argon2 from 'argon2';
-import { PrismaClient } from '../src/generated/prisma/client.js';
+import mongoose from 'mongoose';
 import { SystemRole } from '../src/auth/constants/rbac.constants.js';
-
-const { Pool } = pg;
-
-const connectionString =
-  process.env.DATABASE_URL ||
-  'postgresql://postgres:postgres@localhost:5432/information_portal';
-
-const pool = new Pool({ connectionString });
-const adapter = new PrismaPg(pool);
-const prisma = new PrismaClient({ adapter });
+import { AccountStatus } from '../src/database/enums.js';
+import { Role, RoleSchema, User, UserSchema } from '../src/database/schemas/auth.schema.js';
 
 async function bootstrapAdmin() {
   const email = (process.argv[2] || process.env.SUPER_ADMIN_EMAIL)?.trim().toLowerCase();
@@ -31,95 +21,68 @@ async function bootstrapAdmin() {
     process.exit(1);
   }
 
-  console.log(`🔐 Bootstrapping Super Admin for email: ${email}`);
+  const uri = process.env.MONGODB_URI || 'mongodb://localhost:27017/infoportdb';
+  await mongoose.connect(uri, { serverSelectionTimeoutMS: 10000 });
 
-  // 1. Ensure SUPER_ADMIN role exists
-  const superAdminRole = await prisma.role.upsert({
-    where: { name: SystemRole.SUPER_ADMIN },
-    update: { isSystem: true },
-    create: {
-      name: SystemRole.SUPER_ADMIN,
-      description: 'Super Administrator with full platform access',
-      isSystem: true,
-    },
-  });
+  try {
+    console.log(`🔐 Bootstrapping Super Admin for email: ${email}`);
 
-  // 2. Hash password with Argon2id
-  const passwordHash = await argon2.hash(password, {
-    type: argon2.argon2id,
-    memoryCost: 2 ** 16,
-    timeCost: 3,
-    parallelism: 1,
-  });
+    const RoleModel = mongoose.models[Role.name] || mongoose.model(Role.name, RoleSchema);
+    const UserModel = mongoose.models[User.name] || mongoose.model(User.name, UserSchema);
 
-  // 3. Upsert user
-  const existingUser = await prisma.user.findUnique({
-    where: { email },
-    include: { profile: true },
-  });
-
-  if (existingUser) {
-    await prisma.user.update({
-      where: { id: existingUser.id },
-      data: {
-        passwordHash,
-        status: 'ACTIVE',
-        emailVerified: true,
-      },
-    });
-
-    await prisma.userRole.upsert({
-      where: {
-        userId_roleId: {
-          userId: existingUser.id,
-          roleId: superAdminRole.id,
+    const superAdminRole = await RoleModel.findOneAndUpdate(
+      { name: SystemRole.SUPER_ADMIN },
+      {
+        $set: { isSystem: true },
+        $setOnInsert: {
+          name: SystemRole.SUPER_ADMIN,
+          description: 'Super Administrator with full platform access',
+          permissionIds: [],
         },
       },
-      update: {},
-      create: {
-        userId: existingUser.id,
-        roleId: superAdminRole.id,
-        assignedBy: 'CLI_BOOTSTRAP',
-      },
+      { upsert: true, new: true },
+    );
+
+    const passwordHash = await argon2.hash(password, {
+      type: argon2.argon2id,
+      memoryCost: 2 ** 16,
+      timeCost: 3,
+      parallelism: 1,
     });
 
-    console.log(`✅ Existing user updated with new password and SUPER_ADMIN role.`);
-  } else {
-    await prisma.user.create({
-      data: {
+    const existingUser = await UserModel.findOne({ email });
+
+    if (existingUser) {
+      await UserModel.updateOne(
+        { _id: existingUser._id },
+        {
+          $set: {
+            passwordHash,
+            status: AccountStatus.ACTIVE,
+            emailVerified: true,
+          },
+          $addToSet: { roleIds: superAdminRole._id },
+        },
+      );
+      console.log('✅ Existing user updated with new password and SUPER_ADMIN role.');
+    } else {
+      await UserModel.create({
         email,
         passwordHash,
-        status: 'ACTIVE',
+        status: AccountStatus.ACTIVE,
         emailVerified: true,
         emailVerifiedAt: new Date(),
-        profile: {
-          create: {
-            displayName: 'Super Admin',
-          },
-        },
-        userRoles: {
-          create: {
-            roleId: superAdminRole.id,
-            assignedBy: 'CLI_BOOTSTRAP',
-          },
-        },
-      },
-    });
-
-    console.log(`✅ Super Admin user successfully created with email: ${email}`);
-  }
-}
-
-async function main() {
-  try {
-    await bootstrapAdmin();
-  } catch (error) {
-    console.error('❌ Failed to bootstrap Super Admin:', error);
-    process.exit(1);
+        profile: { displayName: 'Super Admin' },
+        roleIds: [superAdminRole._id],
+      });
+      console.log('✅ New Super Admin user created successfully.');
+    }
   } finally {
-    await prisma.$disconnect();
-    await pool.end();
+    await mongoose.disconnect();
   }
 }
 
-void main();
+bootstrapAdmin().catch((error) => {
+  console.error('❌ Error bootstrapping Super Admin:', error);
+  process.exit(1);
+});

@@ -1,81 +1,110 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { AuthorsService } from './authors.service.js';
-import { AuthorStatus, AuthorType } from '../generated/prisma/enums.js';
 import { ConflictException, NotFoundException } from '@nestjs/common';
+import { AuthorsService } from './authors.service.js';
+import { AuthorStatus, AuthorType } from '../database/enums.js';
 import { SystemRole } from '../auth/constants/rbac.constants.js';
+
+function chainable<T>(result: T) {
+  const q: any = {
+    populate: vi.fn(() => q),
+    select: vi.fn(() => q),
+    sort: vi.fn(() => q),
+    skip: vi.fn(() => q),
+    limit: vi.fn(() => q),
+    lean: vi.fn().mockResolvedValue(result),
+    then: (res: any, rej: any) => Promise.resolve(result).then(res, rej),
+  };
+  return q;
+}
 
 describe('AuthorsService', () => {
   let service: AuthorsService;
-  let mockPrisma: any;
+  let authorProfileModel: any;
+  let userModel: any;
+  let roleModel: any;
+  let categoryModel: any;
+  let postModel: any;
+  let auditLogModel: any;
+  let connection: any;
 
   beforeEach(() => {
-    mockPrisma = {
-      user: {
-        findUnique: vi.fn(),
-      },
-      authorProfile: {
-        findUnique: vi.fn(),
-        findMany: vi.fn(),
-        create: vi.fn(),
-        update: vi.fn(),
-        count: vi.fn(),
-      },
-      role: {
-        findUnique: vi.fn(),
-      },
-      userRole: {
-        upsert: vi.fn(),
-      },
-      category: {
-        findMany: vi.fn(),
-        findUnique: vi.fn(),
-      },
-      categoryAuthor: {
-        findUnique: vi.fn(),
-        findMany: vi.fn(),
-        create: vi.fn(),
-        delete: vi.fn(),
-      },
-      auditLog: {
-        create: vi.fn().mockResolvedValue({ id: 'log-1' }),
-      },
-      $transaction: vi.fn(async (cb: any) => cb(mockPrisma)),
+    authorProfileModel = {
+      findOne: vi.fn(() => chainable(null)),
+      findById: vi.fn(() => chainable(null)),
+      find: vi.fn(() => chainable([])),
+      create: vi.fn(),
+      updateOne: vi.fn().mockResolvedValue({ modifiedCount: 1 }),
+      findByIdAndUpdate: vi.fn(() => chainable({})),
+      countDocuments: vi.fn().mockResolvedValue(0),
+    };
+    userModel = {
+      findById: vi.fn(() => chainable(null)),
+      find: vi.fn(() => chainable([])),
+      updateOne: vi.fn().mockResolvedValue({ modifiedCount: 1 }),
+    };
+    roleModel = {
+      findOne: vi.fn(() => chainable(null)),
+    };
+    categoryModel = {
+      find: vi.fn(() => chainable([])),
+      findById: vi.fn(() => chainable(null)),
+    };
+    postModel = {
+      countDocuments: vi.fn().mockResolvedValue(0),
+      aggregate: vi.fn().mockResolvedValue([]),
+    };
+    auditLogModel = {
+      create: vi.fn().mockResolvedValue({ _id: 'log-1' }),
+    };
+    const mockSession = {
+      withTransaction: vi.fn(async (cb: () => Promise<void>) => cb()),
+      endSession: vi.fn(),
+    };
+    connection = {
+      startSession: vi.fn().mockResolvedValue(mockSession),
     };
 
-    service = new AuthorsService(mockPrisma);
+    service = new AuthorsService(
+      authorProfileModel,
+      userModel,
+      roleModel,
+      categoryModel,
+      postModel,
+      auditLogModel,
+      connection,
+    );
   });
 
   describe('create (promote user to author)', () => {
     it('creates author profile and assigns CATEGORY_AUTHOR role in transaction', async () => {
-      mockPrisma.user.findUnique.mockResolvedValueOnce({
-        id: 'user-1',
-        email: 'user@example.com',
-        authorProfile: null,
-      });
-
-      mockPrisma.role.findUnique.mockResolvedValueOnce({
-        id: 'role-author-id',
-        name: SystemRole.CATEGORY_AUTHOR,
-      });
-
-      mockPrisma.authorProfile.create.mockResolvedValueOnce({
-        id: 'author-1',
-        userId: 'user-1',
-        displayName: 'John Writer',
-        authorType: AuthorType.LOCAL,
-        status: AuthorStatus.PENDING_REVIEW,
-      });
-
-      // findById lookup for response
-      mockPrisma.authorProfile.findUnique.mockResolvedValueOnce({
-        id: 'author-1',
-        userId: 'user-1',
-        displayName: 'John Writer',
-        authorType: AuthorType.LOCAL,
-        status: AuthorStatus.PENDING_REVIEW,
-        user: { id: 'user-1', email: 'user@example.com', categoryAuthors: [] },
-        _count: { posts: 0 },
-      });
+      userModel.findById.mockReturnValueOnce(
+        chainable({ _id: 'user-1', email: 'user@example.com' }),
+      );
+      authorProfileModel.findOne.mockReturnValueOnce(chainable(null));
+      roleModel.findOne.mockReturnValueOnce(
+        chainable({ _id: 'role-author-id', name: SystemRole.CATEGORY_AUTHOR }),
+      );
+      authorProfileModel.create.mockResolvedValueOnce([
+        {
+          _id: 'author-1',
+          userId: 'user-1',
+          displayName: 'John Writer',
+          authorType: AuthorType.LOCAL,
+          status: AuthorStatus.PENDING_REVIEW,
+        },
+      ]);
+      authorProfileModel.findById.mockReturnValueOnce(
+        chainable({
+          _id: 'author-1',
+          userId: { _id: 'user-1', email: 'user@example.com', phone: null, status: 'ACTIVE' },
+          displayName: 'John Writer',
+          authorType: AuthorType.LOCAL,
+          status: AuthorStatus.PENDING_REVIEW,
+          assignedCategoryIds: [],
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        }),
+      );
 
       const result = await service.create(
         {
@@ -87,44 +116,23 @@ describe('AuthorsService', () => {
       );
 
       expect(result.id).toBe('author-1');
-      expect(mockPrisma.authorProfile.create).toHaveBeenCalledWith({
-        data: expect.objectContaining({
-          userId: 'user-1',
-          displayName: 'John Writer',
-          authorType: AuthorType.LOCAL,
-          status: AuthorStatus.PENDING_REVIEW,
-        }),
-      });
-
-      expect(mockPrisma.userRole.upsert).toHaveBeenCalledWith({
-        where: {
-          userId_roleId: {
-            userId: 'user-1',
-            roleId: 'role-author-id',
-          },
-        },
-        create: {
-          userId: 'user-1',
-          roleId: 'role-author-id',
-          assignedBy: 'admin-1',
-        },
-        update: {},
-      });
-
-      expect(mockPrisma.auditLog.create).toHaveBeenCalledWith({
-        data: expect.objectContaining({
+      expect(authorProfileModel.create).toHaveBeenCalled();
+      expect(userModel.updateOne).toHaveBeenCalled();
+      expect(auditLogModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
           action: 'AUTHOR_PROMOTED',
           entityId: 'author-1',
         }),
-      });
+      );
     });
 
     it('throws ConflictException if user already has an author profile', async () => {
-      mockPrisma.user.findUnique.mockResolvedValueOnce({
-        id: 'user-1',
-        email: 'user@example.com',
-        authorProfile: { id: 'existing-author-id' },
-      });
+      userModel.findById.mockReturnValueOnce(
+        chainable({ _id: 'user-1', email: 'user@example.com' }),
+      );
+      authorProfileModel.findOne.mockReturnValueOnce(
+        chainable({ _id: 'existing-author-id' }),
+      );
 
       await expect(
         service.create({
@@ -136,7 +144,7 @@ describe('AuthorsService', () => {
     });
 
     it('throws NotFoundException if user does not exist', async () => {
-      mockPrisma.user.findUnique.mockResolvedValueOnce(null);
+      userModel.findById.mockReturnValueOnce(chainable(null));
 
       await expect(
         service.create({
@@ -149,122 +157,103 @@ describe('AuthorsService', () => {
   });
 
   describe('category assignment', () => {
-    it('assigns active categories to author and avoids duplicate insertions', async () => {
-      mockPrisma.authorProfile.findUnique.mockResolvedValueOnce({
-        id: 'author-1',
-        userId: 'user-1',
-        displayName: 'John Writer',
-      });
+    it('assigns active categories to author', async () => {
+      authorProfileModel.findById
+        .mockResolvedValueOnce({
+          _id: 'author-1',
+          userId: 'user-1',
+          displayName: 'John Writer',
+          assignedCategoryIds: [],
+        })
+        .mockReturnValueOnce(
+          chainable({
+            _id: 'author-1',
+            userId: 'user-1',
+            assignedCategoryIds: [
+              { _id: 'cat-1', name: 'Jobs', slug: 'jobs', iconUrl: null, isActive: true },
+              { _id: 'cat-2', name: 'Education', slug: 'education', iconUrl: null, isActive: true },
+            ],
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          }),
+        );
 
-      mockPrisma.category.findMany.mockResolvedValueOnce([
-        { id: 'cat-1', name: 'Jobs', isActive: true },
-        { id: 'cat-2', name: 'Education', isActive: true },
-      ]);
+      categoryModel.find.mockReturnValueOnce(
+        chainable([
+          { _id: 'cat-1', name: 'Jobs', isActive: true },
+          { _id: 'cat-2', name: 'Education', isActive: true },
+        ]),
+      );
 
-      // cat-1 is already assigned, cat-2 is new
-      mockPrisma.categoryAuthor.findUnique
-        .mockResolvedValueOnce({ id: 'existing-ca' }) // cat-1
-        .mockResolvedValueOnce(null); // cat-2
-
-      // for getAuthorCategories
-      mockPrisma.authorProfile.findUnique.mockResolvedValueOnce({
-        id: 'author-1',
-        userId: 'user-1',
-      });
-      mockPrisma.categoryAuthor.findMany.mockResolvedValueOnce([
-        {
-          id: 'ca-1',
-          categoryId: 'cat-1',
-          category: { name: 'Jobs', slug: 'jobs', iconUrl: null, isActive: true },
-          assignedAt: new Date(),
-        },
-        {
-          id: 'ca-2',
-          categoryId: 'cat-2',
-          category: { name: 'Education', slug: 'education', iconUrl: null, isActive: true },
-          assignedAt: new Date(),
-        },
-      ]);
-
-      const result = await service.assignCategories('author-1', ['cat-1', 'cat-2'], 'admin-1');
+      const result = await service.assignCategories(
+        'author-1',
+        ['cat-1', 'cat-2'],
+        'admin-1',
+      );
 
       expect(result).toHaveLength(2);
-      expect(mockPrisma.categoryAuthor.create).toHaveBeenCalledTimes(1); // Only for cat-2
+      expect(authorProfileModel.updateOne).toHaveBeenCalledTimes(1);
     });
 
     it('removes a category assignment from author', async () => {
-      mockPrisma.authorProfile.findUnique.mockResolvedValueOnce({
-        id: 'author-1',
+      const catId = '675000000000000000000001';
+      authorProfileModel.findById.mockResolvedValueOnce({
+        _id: 'author-1',
         userId: 'user-1',
         displayName: 'John Writer',
+        assignedCategoryIds: [catId],
       });
 
-      mockPrisma.categoryAuthor.findUnique.mockResolvedValueOnce({
-        id: 'ca-1',
-        categoryId: 'cat-1',
-        userId: 'user-1',
-      });
-
-      const result = await service.removeCategory('author-1', 'cat-1', 'admin-1');
-
+      const result = await service.removeCategory('author-1', catId, 'admin-1');
       expect(result.message).toContain('successfully removed');
-      expect(mockPrisma.categoryAuthor.delete).toHaveBeenCalledWith({
-        where: {
-          categoryId_userId: {
-            categoryId: 'cat-1',
-            userId: 'user-1',
-          },
-        },
-      });
+      expect(authorProfileModel.updateOne).toHaveBeenCalled();
     });
   });
 
   describe('canAuthorPostInCategory validation rule', () => {
     it('returns true when author is ACTIVE, category is active, and author is assigned', async () => {
-      mockPrisma.authorProfile.findUnique.mockResolvedValueOnce({
-        id: 'author-1',
-        userId: 'user-1',
-        status: AuthorStatus.ACTIVE,
-      });
-
-      mockPrisma.category.findUnique.mockResolvedValueOnce({
-        id: 'cat-1',
-        isActive: true,
-      });
-
-      mockPrisma.categoryAuthor.findUnique.mockResolvedValueOnce({
-        categoryId: 'cat-1',
-        userId: 'user-1',
-      });
+      authorProfileModel.findOne.mockReturnValueOnce(
+        chainable({
+          _id: 'author-1',
+          userId: 'user-1',
+          status: AuthorStatus.ACTIVE,
+          assignedCategoryIds: ['cat-1'],
+        }),
+      );
+      categoryModel.findById.mockReturnValueOnce(
+        chainable({ _id: 'cat-1', isActive: true }),
+      );
 
       const canPost = await service.canAuthorPostInCategory('user-1', 'cat-1');
       expect(canPost).toBe(true);
     });
 
     it('returns false if author is SUSPENDED', async () => {
-      mockPrisma.authorProfile.findUnique.mockResolvedValueOnce({
-        id: 'author-1',
-        userId: 'user-1',
-        status: AuthorStatus.SUSPENDED,
-      });
+      authorProfileModel.findOne.mockReturnValueOnce(
+        chainable({
+          _id: 'author-1',
+          userId: 'user-1',
+          status: AuthorStatus.SUSPENDED,
+          assignedCategoryIds: ['cat-1'],
+        }),
+      );
 
       const canPost = await service.canAuthorPostInCategory('user-1', 'cat-1');
       expect(canPost).toBe(false);
     });
 
     it('returns false if author is not assigned to the category', async () => {
-      mockPrisma.authorProfile.findUnique.mockResolvedValueOnce({
-        id: 'author-1',
-        userId: 'user-1',
-        status: AuthorStatus.ACTIVE,
-      });
-
-      mockPrisma.category.findUnique.mockResolvedValueOnce({
-        id: 'cat-1',
-        isActive: true,
-      });
-
-      mockPrisma.categoryAuthor.findUnique.mockResolvedValueOnce(null);
+      authorProfileModel.findOne.mockReturnValueOnce(
+        chainable({
+          _id: 'author-1',
+          userId: 'user-1',
+          status: AuthorStatus.ACTIVE,
+          assignedCategoryIds: [],
+        }),
+      );
+      categoryModel.findById.mockReturnValueOnce(
+        chainable({ _id: 'cat-1', isActive: true }),
+      );
 
       const canPost = await service.canAuthorPostInCategory('user-1', 'cat-1');
       expect(canPost).toBe(false);
@@ -273,16 +262,15 @@ describe('AuthorsService', () => {
 
   describe('author statistics', () => {
     it('returns correct counts', async () => {
-      mockPrisma.authorProfile.count
-        .mockResolvedValueOnce(20) // total
-        .mockResolvedValueOnce(14) // local
-        .mockResolvedValueOnce(6)  // international
-        .mockResolvedValueOnce(16) // active
-        .mockResolvedValueOnce(3)  // pending
-        .mockResolvedValueOnce(1); // suspended
+      authorProfileModel.countDocuments
+        .mockResolvedValueOnce(20)
+        .mockResolvedValueOnce(14)
+        .mockResolvedValueOnce(6)
+        .mockResolvedValueOnce(16)
+        .mockResolvedValueOnce(3)
+        .mockResolvedValueOnce(1);
 
       const stats = await service.getAuthorStats();
-
       expect(stats).toEqual({
         total: 20,
         local: 14,

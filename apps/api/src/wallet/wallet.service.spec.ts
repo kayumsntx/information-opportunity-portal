@@ -6,11 +6,38 @@ import {
   PaymentMethodType,
   PostStatus,
   WithdrawalStatus,
-} from '../generated/prisma/enums.js';
+} from '../database/enums.js';
 
-function makePrisma() {
-  const wallet = {
-    id: 'wal-1',
+function chainable<T>(result: T) {
+  const q: any = {
+    populate: vi.fn(() => q),
+    select: vi.fn(() => q),
+    sort: vi.fn(() => q),
+    skip: vi.fn(() => q),
+    limit: vi.fn(() => q),
+    lean: vi.fn().mockResolvedValue(result),
+    then: (res: any, rej: any) => Promise.resolve(result).then(res, rej),
+  };
+  return q;
+}
+
+describe('WalletService', () => {
+  let service: WalletService;
+  let walletModel: any;
+  let earningsConfigModel: any;
+  let pointRuleModel: any;
+  let pointTxModel: any;
+  let earningsTxModel: any;
+  let paymentMethodModel: any;
+  let withdrawalModel: any;
+  let postModel: any;
+  let authorProfileModel: any;
+  let auditLogModel: any;
+  let connection: any;
+  let notifications: { create: ReturnType<typeof vi.fn> };
+
+  const walletDoc = {
+    _id: 'wal-1',
     userId: 'author-1',
     totalEarnedPoints: 20,
     availablePoints: 20,
@@ -22,8 +49,8 @@ function makePrisma() {
     currency: 'BDT',
   };
 
-  const config = {
-    id: 'cfg-1',
+  const configDoc = {
+    _id: 'cfg-1',
     pointsPerUnit: 10,
     currencyPerUnit: 50,
     currency: 'BDT',
@@ -31,112 +58,133 @@ function makePrisma() {
     isActive: true,
   };
 
-  return {
-    authorWallet: {
-      findUnique: vi.fn().mockResolvedValue(wallet),
-      create: vi.fn().mockResolvedValue(wallet),
-      update: vi.fn().mockResolvedValue(wallet),
-      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
-      findMany: vi.fn().mockResolvedValue([wallet]),
-    },
-    earningsConfig: {
-      findFirst: vi.fn().mockResolvedValue(config),
-      create: vi.fn().mockResolvedValue(config),
-      update: vi.fn().mockResolvedValue(config),
-    },
-    pointRule: {
-      findMany: vi.fn().mockResolvedValue([
-        { id: 'r1', code: 'POST_GENERAL', contentType: ContentType.GENERAL_ARTICLE, categoryId: null, points: 10, isBonus: false, isActive: true },
-        { id: 'r2', code: 'FEATURED_BONUS', contentType: null, categoryId: null, points: 5, isBonus: true, isActive: true },
-      ]),
-      findUnique: vi.fn().mockResolvedValue(null),
-      create: vi.fn().mockResolvedValue({ id: 'r3', code: 'CUSTOM' }),
-    },
-    pointTransaction: {
-      findUnique: vi.fn().mockResolvedValue(null),
-      findMany: vi.fn().mockResolvedValue([{ id: 'pt-1', points: 15 }]),
-      create: vi.fn().mockResolvedValue({ id: 'pt-new' }),
-      count: vi.fn().mockResolvedValue(1),
-    },
-    earningsTransaction: {
-      create: vi.fn().mockResolvedValue({ id: 'et-1', amount: 100 }),
-      findMany: vi.fn().mockResolvedValue([]),
-      count: vi.fn().mockResolvedValue(0),
-    },
-    authorPaymentMethod: {
-      findUnique: vi.fn().mockResolvedValue({
-        id: 'pm-1',
-        authorId: 'author-1',
-        isActive: true,
-        providerName: 'bKash',
-        maskedAccountNumber: '*******5678',
-      }),
-      findMany: vi.fn().mockResolvedValue([]),
-      create: vi.fn().mockImplementation(({ data }: { data: Record<string, unknown> }) => Promise.resolve({ id: 'pm-1', ...data })),
-      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
-    },
-    withdrawalRequest: {
-      findUnique: vi.fn().mockResolvedValue({
-        id: 'wd-1',
-        walletId: 'wal-1',
-        authorId: 'author-1',
-        amount: 500,
-        currency: 'BDT',
-        status: WithdrawalStatus.PENDING,
-      }),
-      create: vi.fn().mockResolvedValue({ id: 'wd-1', amount: 500, status: WithdrawalStatus.PENDING }),
-      update: vi.fn().mockResolvedValue({ id: 'wd-1', status: WithdrawalStatus.APPROVED }),
-      findMany: vi.fn().mockResolvedValue([]),
-      aggregate: vi.fn().mockResolvedValue({ _sum: { amount: 0 }, _count: { id: 0 } }),
-    },
-    post: {
-      findUnique: vi.fn().mockResolvedValue({
-        id: 'post-1',
-        title: 'Scholarship Guide',
-        authorId: 'author-1',
-        contentType: ContentType.GENERAL_ARTICLE,
-        status: PostStatus.PUBLISHED,
-        isFeatured: true,
-        postCategories: [{ categoryId: 'cat-1' }],
-      }),
-    },
-    auditLog: {
-      create: vi.fn().mockResolvedValue({}),
-    },
-    $transaction: vi.fn().mockImplementation(async (arg: unknown) => {
-      if (typeof arg === 'function') {
-        return arg({
-          pointTransaction: { create: vi.fn().mockResolvedValue({ id: 'pt-tx' }) },
-          authorWallet: {
-            update: vi.fn().mockResolvedValue(wallet),
-            updateMany: vi.fn().mockResolvedValue({ count: 1 }),
-          },
-          earningsTransaction: { create: vi.fn().mockResolvedValue({ id: 'et-tx', amount: 100 }) },
-          authorPaymentMethod: {
-            updateMany: vi.fn().mockResolvedValue({ count: 1 }),
-            create: vi.fn().mockImplementation(({ data }: { data: Record<string, unknown> }) => Promise.resolve({ id: 'pm-new', ...data })),
-          },
-          withdrawalRequest: {
-            create: vi.fn().mockResolvedValue({ id: 'wd-new', amount: 500, status: WithdrawalStatus.PENDING }),
-            update: vi.fn().mockResolvedValue({ id: 'wd-1', status: WithdrawalStatus.APPROVED }),
-          },
-          auditLog: { create: vi.fn().mockResolvedValue({}) },
-        });
-      }
-      return Promise.all(arg as Promise<unknown>[]);
-    }),
-  };
-}
-
-describe('WalletService', () => {
-  let service: WalletService;
-  let prisma: ReturnType<typeof makePrisma>;
-  let notifications: { create: ReturnType<typeof vi.fn> };
-
   beforeEach(() => {
-    prisma = makePrisma();
+    walletModel = {
+      findOne: vi.fn(() => chainable(walletDoc)),
+      create: vi.fn().mockResolvedValue({ toObject: () => walletDoc }),
+      updateOne: vi.fn().mockResolvedValue({ matchedCount: 1, modifiedCount: 1 }),
+      find: vi.fn(() => chainable([walletDoc])),
+    };
+    earningsConfigModel = {
+      findOne: vi.fn(() => chainable(configDoc)),
+      create: vi.fn().mockResolvedValue({ toObject: () => configDoc }),
+    };
+    pointRuleModel = {
+      find: vi.fn(() =>
+        chainable([
+          {
+            _id: 'r1',
+            code: 'POST_GENERAL',
+            contentType: ContentType.GENERAL_ARTICLE,
+            categoryId: null,
+            points: 10,
+            isBonus: false,
+            isActive: true,
+          },
+          {
+            _id: 'r2',
+            code: 'FEATURED_BONUS',
+            contentType: null,
+            categoryId: null,
+            points: 5,
+            isBonus: true,
+            isActive: true,
+          },
+        ]),
+      ),
+    };
+    pointTxModel = {
+      findOne: vi.fn(() => chainable(null)),
+      find: vi.fn(() => chainable([{ _id: 'pt-1', points: 15 }])),
+      create: vi.fn().mockResolvedValue([{ _id: 'pt-new' }]),
+      countDocuments: vi.fn().mockResolvedValue(1),
+    };
+    earningsTxModel = {
+      create: vi.fn().mockResolvedValue([
+        { _id: 'et-1', amount: 100, toJSON: () => ({ id: 'et-1', amount: 100 }) },
+      ]),
+      find: vi.fn(() => chainable([])),
+      countDocuments: vi.fn().mockResolvedValue(0),
+    };
+    paymentMethodModel = {
+      findById: vi.fn(() =>
+        chainable({
+          _id: 'pm-1',
+          authorId: 'author-1',
+          isActive: true,
+          providerName: 'bKash',
+          maskedAccountNumber: '*******5678',
+        }),
+      ),
+      find: vi.fn(() => chainable([])),
+      create: vi.fn().mockImplementation((docs: any[]) =>
+        Promise.resolve([{ ...docs[0], _id: 'pm-1', toJSON: () => ({ id: 'pm-1', ...docs[0] }) }]),
+      ),
+      updateMany: vi.fn().mockResolvedValue({ modifiedCount: 1 }),
+    };
+    withdrawalModel = {
+      findById: vi.fn(() =>
+        chainable({
+          _id: 'wd-1',
+          walletId: 'wal-1',
+          authorId: 'author-1',
+          amount: 500,
+          currency: 'BDT',
+          status: WithdrawalStatus.PENDING,
+        }),
+      ),
+      create: vi.fn().mockResolvedValue([
+        { _id: 'wd-1', amount: 500, status: WithdrawalStatus.PENDING, toJSON: () => ({ id: 'wd-1', amount: 500, status: WithdrawalStatus.PENDING }) },
+      ]),
+      findByIdAndUpdate: vi.fn(() =>
+        chainable({ _id: 'wd-1', amount: 500, status: WithdrawalStatus.APPROVED }),
+      ),
+      find: vi.fn(() => chainable([])),
+    };
+    postModel = {
+      findById: vi.fn(() =>
+        chainable({
+          _id: 'post-1',
+          title: 'Scholarship Guide',
+          authorId: 'author-1',
+          contentType: ContentType.GENERAL_ARTICLE,
+          status: PostStatus.PUBLISHED,
+          isFeatured: true,
+          categoryIds: ['cat-1'],
+        }),
+      ),
+    };
+    authorProfileModel = {
+      find: vi.fn(() => chainable([])),
+    };
+    auditLogModel = {
+      create: vi.fn().mockResolvedValue([{}]),
+    };
+
+    const mockSession = {
+      withTransaction: vi.fn(async (cb: () => Promise<void>) => cb()),
+      endSession: vi.fn(),
+    };
+    connection = {
+      startSession: vi.fn().mockResolvedValue(mockSession),
+    };
+
     notifications = { create: vi.fn().mockResolvedValue({}) };
-    service = new WalletService(prisma as never, notifications as never);
+
+    service = new WalletService(
+      walletModel,
+      earningsConfigModel,
+      pointRuleModel,
+      pointTxModel,
+      earningsTxModel,
+      paymentMethodModel,
+      withdrawalModel,
+      postModel,
+      authorProfileModel,
+      auditLogModel,
+      connection,
+      notifications as never,
+    );
   });
 
   it('awards base points plus featured bonus for published posts', async () => {
@@ -146,7 +194,7 @@ describe('WalletService', () => {
   });
 
   it('prevents duplicate point awards using idempotencyKey', async () => {
-    prisma.pointTransaction.findUnique.mockResolvedValueOnce({ id: 'existing' });
+    pointTxModel.findOne.mockReturnValueOnce(chainable({ _id: 'existing' }));
     const res = await service.awardPointsForPublishedPost('post-1', 'admin-1');
     expect(res).toEqual({ awarded: 0, duplicatePrevented: true });
   });
@@ -169,13 +217,8 @@ describe('WalletService', () => {
     ).rejects.toThrow(BadRequestException);
   });
 
-  it('prevents concurrent or insufficient-balance withdrawals via atomic updateMany', async () => {
-    prisma.$transaction.mockImplementationOnce(async (fn: (tx: unknown) => Promise<unknown>) =>
-      fn({
-        authorWallet: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
-      }),
-    );
-
+  it('prevents concurrent or insufficient-balance withdrawals via atomic updateOne', async () => {
+    walletModel.updateOne.mockResolvedValueOnce({ matchedCount: 0, modifiedCount: 0 });
     await expect(
       service.requestWithdrawal('author-1', { amount: 600, paymentMethodId: 'pm-1' }),
     ).rejects.toThrow(BadRequestException);
@@ -203,14 +246,16 @@ describe('WalletService', () => {
     const approved = await service.approveWithdrawal('wd-1', 'admin-1');
     expect(approved.status).toBe(WithdrawalStatus.APPROVED);
 
-    prisma.withdrawalRequest.findUnique.mockResolvedValueOnce({
-      id: 'wd-1',
-      walletId: 'wal-1',
-      authorId: 'author-1',
-      amount: 500,
-      currency: 'BDT',
-      status: WithdrawalStatus.APPROVED,
-    });
+    withdrawalModel.findById.mockReturnValueOnce(
+      chainable({
+        _id: 'wd-1',
+        walletId: 'wal-1',
+        authorId: 'author-1',
+        amount: 500,
+        currency: 'BDT',
+        status: WithdrawalStatus.APPROVED,
+      }),
+    );
     await service.markWithdrawalPaid('wd-1', 'admin-1', 'TXN-999');
     expect(notifications.create).toHaveBeenCalled();
   });

@@ -1,12 +1,22 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { ForbiddenException } from '@nestjs/common';
 import { ChatGateway } from './chat.gateway.js';
-import { AccountStatus } from '../generated/prisma/enums.js';
+import { AccountStatus } from '../database/enums.js';
+
+function chainable<T>(result: T) {
+  const q: any = {
+    select: vi.fn(() => q),
+    lean: vi.fn().mockResolvedValue(result),
+    then: (res: any, rej: any) => Promise.resolve(result).then(res, rej),
+  };
+  return q;
+}
 
 describe('ChatGateway Security & Authorization', () => {
   let gateway: ChatGateway;
   let mockJwt: { verifyAsync: ReturnType<typeof vi.fn> };
-  let mockPrisma: { user: { findUnique: ReturnType<typeof vi.fn> }; userProfile: { updateMany: ReturnType<typeof vi.fn> } };
+  let userModel: any;
+  let conversationModel: any;
   let mockChatService: { assertParticipant: ReturnType<typeof vi.fn> };
   let mockGroupsService: { assertActiveMember: ReturnType<typeof vi.fn> };
 
@@ -14,15 +24,18 @@ describe('ChatGateway Security & Authorization', () => {
     mockJwt = {
       verifyAsync: vi.fn().mockResolvedValue({ sub: 'user-1' }),
     };
-    mockPrisma = {
-      user: {
-        findUnique: vi.fn().mockResolvedValue({
-          id: 'user-1',
+    userModel = {
+      findById: vi.fn(() =>
+        chainable({
+          _id: 'user-1',
           status: AccountStatus.ACTIVE,
           profile: { showOnlineStatus: true },
         }),
-      },
-      userProfile: { updateMany: vi.fn().mockResolvedValue({}) },
+      ),
+      updateOne: vi.fn().mockResolvedValue({}),
+    };
+    conversationModel = {
+      findById: vi.fn(() => chainable({ participants: [] })),
     };
     mockChatService = {
       assertParticipant: vi.fn().mockResolvedValue({}),
@@ -33,11 +46,15 @@ describe('ChatGateway Security & Authorization', () => {
 
     gateway = new ChatGateway(
       mockJwt as never,
-      mockPrisma as never,
+      userModel,
+      conversationModel,
       mockChatService as never,
       mockGroupsService as never,
     );
-    gateway.server = { emit: vi.fn(), to: vi.fn().mockReturnValue({ emit: vi.fn() }) } as never;
+    gateway.server = {
+      emit: vi.fn(),
+      to: vi.fn().mockReturnValue({ emit: vi.fn() }),
+    } as never;
   });
 
   it('disconnects unauthenticated socket connections without a token', async () => {
@@ -86,14 +103,18 @@ describe('ChatGateway Security & Authorization', () => {
   });
 
   it('blocks non-participants from joining private conversation rooms', async () => {
-    mockChatService.assertParticipant.mockRejectedValueOnce(new ForbiddenException('Not a participant'));
+    mockChatService.assertParticipant.mockRejectedValueOnce(
+      new ForbiddenException('Not a participant'),
+    );
     const client = {
       data: { userId: 'user-1' },
       join: vi.fn(),
     };
 
     await expect(
-      gateway.handleJoinConversation(client as never, { conversationId: 'conv-secret' }),
+      gateway.handleJoinConversation(client as never, {
+        conversationId: 'conv-secret',
+      }),
     ).rejects.toThrow(ForbiddenException);
     expect(client.join).not.toHaveBeenCalled();
   });
@@ -105,11 +126,18 @@ describe('ChatGateway Security & Authorization', () => {
     };
 
     for (let i = 0; i < 30; i++) {
-      const ok = await gateway.handleJoinConversation(client as never, { conversationId: 'conv-1' });
+      const ok = await gateway.handleJoinConversation(client as never, {
+        conversationId: 'conv-1',
+      });
       expect(ok).toEqual({ ok: true });
     }
 
-    const blocked = await gateway.handleJoinConversation(client as never, { conversationId: 'conv-1' });
-    expect(blocked).toEqual({ ok: false, error: 'Unauthorized or rate-limited' });
+    const blocked = await gateway.handleJoinConversation(client as never, {
+      conversationId: 'conv-1',
+    });
+    expect(blocked).toEqual({
+      ok: false,
+      error: 'Unauthorized or rate-limited',
+    });
   });
 });

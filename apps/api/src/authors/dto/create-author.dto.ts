@@ -5,18 +5,18 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
-  IsUUID,
+  IsMongoId,
   MaxLength,
   MinLength,
 } from 'class-validator';
-import { AuthorStatus, AuthorType } from '../../generated/prisma/enums.js';
+import { AuthorStatus, AuthorType } from '../../database/enums.js';
 
 export class CreateAuthorDto {
   @ApiProperty({
     description: 'UUID of an existing registered user to promote',
     example: '550e8400-e29b-41d4-a716-446655440000',
   })
-  @IsUUID('4', { message: 'userId must be a valid UUID' })
+  @IsMongoId({ message: 'Must be a valid MongoDB ObjectId' })
   @IsNotEmpty({ message: 'userId is required' })
   userId!: string;
 
@@ -111,6 +111,6 @@ export class CreateAuthorDto {
   })
   @IsOptional()
   @IsArray({ message: 'categoryIds must be an array' })
-  @IsUUID('4', { each: true, message: 'Each categoryId must be a valid UUID' })
+  @IsMongoId({ message: 'Must be a valid MongoDB ObjectId' })
   categoryIds?: string[];
 }

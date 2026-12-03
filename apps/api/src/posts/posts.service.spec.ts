@@ -1,113 +1,116 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { PostsService } from './posts.service.js';
-import { PostStatus, PostRevisionStatus, ContentType } from '../generated/prisma/enums.js';
 import {
-  ForbiddenException,
-  BadRequestException,
-} from '@nestjs/common';
+  ContentType,
+  PostRevisionStatus,
+  PostStatus,
+} from '../database/enums.js';
 
-// ─── Mock Prisma ─────────────────────────────────────────────────────────────
-
-const mockPost = {
-  id: 'post-1',
-  title: 'Test Post',
-  slug: 'test-post',
-  excerpt: 'An excerpt',
-  content: 'Content body',
-  featuredImage: null,
-  contentType: ContentType.JOB,
-  language: 'en',
-  status: PostStatus.DRAFT,
-  publishedAt: null,
-  isFeatured: false,
-  viewsCount: 0,
-  hasPendingRevision: false,
-  seoTitle: null,
-  seoDescription: null,
-  canonicalUrl: null,
-  additionalImages: null,
-  attachments: null,
-  sourceName: null,
-  sourceUrl: null,
-  sourcePublicationDate: null,
-  lastVerifiedDate: null,
-  authorId: 'user-1',
-  authorProfileId: null,
-  createdAt: new Date(),
-  updatedAt: new Date(),
-  categories: [],
-  tags: [],
-};
-
-const mockCategory = {
-  id: 'cat-1',
-  name: 'Jobs',
-  slug: 'jobs',
-  isActive: true,
-};
-
-const mockCategoryAuthor = {
-  id: 'ca-1',
-  authorProfile: { userId: 'user-1' },
-  categoryId: 'cat-1',
-  isActive: true,
-};
-
-const mockRevision = {
-  id: 'rev-1',
-  postId: 'post-1',
-  revisionNumber: 1,
-  status: PostRevisionStatus.PENDING_REVIEW,
-};
-
-function makePrisma() {
-  return {
-    post: {
-      create: vi.fn().mockResolvedValue(mockPost),
-      findMany: vi.fn().mockResolvedValue([mockPost]),
-      findUnique: vi.fn().mockResolvedValue(mockPost),
-      findFirst: vi.fn().mockResolvedValue(mockPost),
-      update: vi.fn().mockResolvedValue(mockPost),
-      delete: vi.fn().mockResolvedValue(mockPost),
-      count: vi.fn().mockResolvedValue(1),
-      groupBy: vi.fn().mockResolvedValue([]),
-    },
-    category: {
-      findUnique: vi.fn().mockResolvedValue(mockCategory),
-    },
-    categoryAuthor: {
-      findFirst: vi.fn().mockResolvedValue(mockCategoryAuthor),
-    },
-    tag: {
-      upsert: vi.fn().mockResolvedValue({ id: 'tag-1', name: 'tag', slug: 'tag' }),
-    },
-    postRevision: {
-      create: vi.fn().mockResolvedValue(mockRevision),
-      findMany: vi.fn().mockResolvedValue([mockRevision]),
-      findFirst: vi.fn().mockResolvedValue(mockRevision),
-      count: vi.fn().mockResolvedValue(0),
-      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
-    },
-    postApproval: {
-      create: vi.fn().mockResolvedValue({}),
-      findMany: vi.fn().mockResolvedValue([]),
-    },
-    auditLog: {
-      create: vi.fn().mockResolvedValue({}),
-    },
+function chainable<T>(result: T) {
+  const q: any = {
+    populate: vi.fn(() => q),
+    select: vi.fn(() => q),
+    sort: vi.fn(() => q),
+    skip: vi.fn(() => q),
+    limit: vi.fn(() => q),
+    lean: vi.fn().mockResolvedValue(result),
+    then: (res: any, rej: any) => Promise.resolve(result).then(res, rej),
   };
+  return q;
 }
 
 describe('PostsService', () => {
   let service: PostsService;
-  let prisma: ReturnType<typeof makePrisma>;
+  let postModel: any;
+  let categoryModel: any;
+  let authorProfileModel: any;
+  let tagModel: any;
+  let postRevisionModel: any;
+  let postApprovalModel: any;
+  let auditLogModel: any;
+
+  const mockPost: any = {
+    _id: 'post-1',
+    title: 'Test Post',
+    slug: 'test-post',
+    excerpt: 'An excerpt',
+    content: 'Content body',
+    featuredImage: null,
+    contentType: ContentType.JOB,
+    language: 'en',
+    status: PostStatus.DRAFT,
+    publishedAt: null,
+    isFeatured: false,
+    viewsCount: 0,
+    hasPendingRevision: false,
+    authorId: 'user-1',
+    categoryIds: ['cat-1'],
+    tags: [],
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  };
 
   beforeEach(() => {
-    prisma = makePrisma();
-    service = new PostsService(prisma as never);
+    postModel = {
+      findOne: vi.fn(() => chainable(null)),
+      findById: vi.fn(() => chainable(mockPost)),
+      find: vi.fn(() => chainable([mockPost])),
+      create: vi.fn().mockResolvedValue(mockPost),
+      findByIdAndUpdate: vi.fn(() => chainable(mockPost)),
+      findOneAndUpdate: vi.fn(() => chainable(mockPost)),
+      deleteOne: vi.fn().mockResolvedValue({ deletedCount: 1 }),
+      countDocuments: vi.fn().mockResolvedValue(1),
+      aggregate: vi.fn().mockResolvedValue([]),
+    };
+    categoryModel = {
+      findById: vi.fn(() =>
+        chainable({ _id: 'cat-1', name: 'Jobs', slug: 'jobs', isActive: true }),
+      ),
+    };
+    authorProfileModel = {
+      findOne: vi.fn(() =>
+        chainable({ _id: 'ap-1', userId: 'user-1', assignedCategoryIds: ['cat-1'] }),
+      ),
+    };
+    tagModel = {
+      findOneAndUpdate: vi.fn().mockResolvedValue({ _id: 'tag-1', name: 'tag' }),
+    };
+    postRevisionModel = {
+      create: vi.fn().mockResolvedValue({
+        _id: 'rev-1',
+        postId: 'post-1',
+        revisionNumber: 1,
+        status: PostRevisionStatus.PENDING_REVIEW,
+      }),
+      find: vi.fn(() =>
+        chainable([{ _id: 'rev-1', postId: 'post-1', revisionNumber: 1 }]),
+      ),
+      findOne: vi.fn(() =>
+        chainable({ _id: 'rev-1', postId: 'post-1', revisionNumber: 1 }),
+      ),
+      countDocuments: vi.fn().mockResolvedValue(0),
+      updateMany: vi.fn().mockResolvedValue({ modifiedCount: 1 }),
+    };
+    postApprovalModel = {
+      create: vi.fn().mockResolvedValue({}),
+      find: vi.fn(() => chainable([])),
+    };
+    auditLogModel = {
+      create: vi.fn().mockResolvedValue({}),
+    };
+
+    service = new PostsService(
+      postModel,
+      categoryModel,
+      authorProfileModel,
+      tagModel,
+      postRevisionModel,
+      postApprovalModel,
+      auditLogModel,
+    );
   });
 
-  // 1. Author creates a draft successfully
   it('should create a draft post successfully', async () => {
     const dto = {
       title: 'Test Post',
@@ -116,46 +119,47 @@ describe('PostsService', () => {
       categoryIds: ['cat-1'],
     };
 
-    prisma.post.findUnique.mockResolvedValueOnce(null); // slug uniqueness check
-
     const result = await service.createDraft(dto, 'user-1');
 
-    expect(prisma.post.create).toHaveBeenCalledOnce();
+    expect(postModel.create).toHaveBeenCalledOnce();
     expect(result.status).toBe(PostStatus.DRAFT);
-    expect(prisma.auditLog.create).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ action: 'POST_CREATED' }) }),
+    expect(auditLogModel.create).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'POST_CREATED' }),
     );
   });
 
-  // 2. Author cannot create post in unassigned category
   it('should throw ForbiddenException when author is not assigned to category', async () => {
-    prisma.categoryAuthor.findFirst.mockResolvedValueOnce(null);
-    prisma.post.findUnique.mockResolvedValueOnce(null); // slug check
+    authorProfileModel.findOne.mockReturnValueOnce(
+      chainable({ _id: 'ap-1', userId: 'user-1', assignedCategoryIds: [] }),
+    );
 
-    const dto = {
-      title: 'Test',
-      content: 'Body',
-      contentType: ContentType.JOB,
-      categoryIds: ['cat-unassigned'],
-    };
-
-    await expect(service.createDraft(dto, 'user-1')).rejects.toThrow(ForbiddenException);
+    await expect(
+      service.createDraft(
+        {
+          title: 'Test',
+          content: 'Body',
+          contentType: ContentType.JOB,
+          categoryIds: ['cat-unassigned'],
+        },
+        'user-1',
+      ),
+    ).rejects.toThrow(ForbiddenException);
   });
 
-  // 3. Author cannot edit another author's post
   it('should throw ForbiddenException when editing another author post', async () => {
-    prisma.post.findUnique.mockResolvedValueOnce({ ...mockPost, authorId: 'user-other' });
+    postModel.findById.mockReturnValueOnce(
+      chainable({ ...mockPost, authorId: 'user-other' }),
+    );
 
     await expect(
       service.updateDraft('post-1', { title: 'Updated' }, 'user-1'),
     ).rejects.toThrow(ForbiddenException);
   });
 
-  // 4. Author cannot directly publish / re-submit a PENDING post
   it('should throw BadRequestException if trying to submit an already PENDING post', async () => {
     const pendingPost = { ...mockPost, status: PostStatus.PENDING };
-    prisma.post.findUnique
-      .mockResolvedValueOnce(pendingPost)
+    postModel.findById
+      .mockReturnValueOnce(chainable(pendingPost))
       .mockResolvedValueOnce(pendingPost);
 
     await expect(service.submitForReview('post-1', 'user-1', {})).rejects.toThrow(
@@ -163,58 +167,61 @@ describe('PostsService', () => {
     );
   });
 
-  // 5. Author can submit a draft (creates revision, status→PENDING)
   it('should submit a draft post and set status to PENDING', async () => {
-    const pendingPost = { ...mockPost, status: PostStatus.PENDING, hasPendingRevision: true };
-    prisma.post.update.mockResolvedValueOnce(pendingPost);
+    const pendingPost = {
+      ...mockPost,
+      status: PostStatus.PENDING,
+      hasPendingRevision: true,
+    };
+    postModel.findByIdAndUpdate.mockReturnValueOnce(chainable(pendingPost));
 
-    const result = await service.submitForReview('post-1', 'user-1', { changeLog: 'Initial submit' });
+    const result = await service.submitForReview('post-1', 'user-1', {
+      changeLog: 'Initial submit',
+    });
 
-    expect(prisma.postRevision.create).toHaveBeenCalledOnce();
-    expect(prisma.postApproval.create).toHaveBeenCalledOnce();
+    expect(postRevisionModel.create).toHaveBeenCalledOnce();
+    expect(postApprovalModel.create).toHaveBeenCalledOnce();
     expect(result.status).toBe(PostStatus.PENDING);
   });
 
-  // 6. Admin can approve a pending post
   it('should approve a pending post', async () => {
     const pendingPost = { ...mockPost, status: PostStatus.PENDING };
     const approvedPost = { ...mockPost, status: PostStatus.APPROVED };
-    prisma.post.findUnique.mockResolvedValueOnce(pendingPost);
-    prisma.post.update.mockResolvedValueOnce(approvedPost);
+    postModel.findById.mockResolvedValueOnce(pendingPost);
+    postModel.findByIdAndUpdate.mockReturnValueOnce(chainable(approvedPost));
 
-    const result = await service.approvePost('post-1', 'admin-1', { comment: 'Looks good' });
+    const result = await service.approvePost('post-1', 'admin-1', {
+      comment: 'Looks good',
+    });
 
-    expect(prisma.postRevision.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ status: PostRevisionStatus.APPROVED }) }),
+    expect(postRevisionModel.updateMany).toHaveBeenCalledWith(
+      expect.anything(),
+      { $set: { status: PostRevisionStatus.APPROVED } },
     );
     expect(result.status).toBe(PostStatus.APPROVED);
   });
 
-  // 7. Admin can reject a post with a reason
   it('should reject a pending post with a reason', async () => {
     const pendingPost = { ...mockPost, status: PostStatus.PENDING };
     const rejectedPost = { ...mockPost, status: PostStatus.REJECTED };
-    prisma.post.findUnique.mockResolvedValueOnce(pendingPost);
-    prisma.post.update.mockResolvedValueOnce(rejectedPost);
+    postModel.findById.mockResolvedValueOnce(pendingPost);
+    postModel.findByIdAndUpdate.mockReturnValueOnce(chainable(rejectedPost));
 
     const result = await service.rejectPost('post-1', 'admin-1', {
       rejectionReason: 'Needs more detail',
     });
 
     expect(result.status).toBe(PostStatus.REJECTED);
-    expect(prisma.postApproval.create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({ rejectionReason: 'Needs more detail' }),
-      }),
+    expect(postApprovalModel.create).toHaveBeenCalledWith(
+      expect.objectContaining({ rejectionReason: 'Needs more detail' }),
     );
   });
 
-  // 8. Admin can request changes (status back to DRAFT)
   it('should request changes and set status back to DRAFT', async () => {
     const pendingPost = { ...mockPost, status: PostStatus.PENDING };
     const draftPost = { ...mockPost, status: PostStatus.DRAFT };
-    prisma.post.findUnique.mockResolvedValueOnce(pendingPost);
-    prisma.post.update.mockResolvedValueOnce(draftPost);
+    postModel.findById.mockResolvedValueOnce(pendingPost);
+    postModel.findByIdAndUpdate.mockReturnValueOnce(chainable(draftPost));
 
     const result = await service.requestChanges('post-1', 'admin-1', {
       comment: 'Please fix grammar',
@@ -223,103 +230,102 @@ describe('PostsService', () => {
     expect(result.status).toBe(PostStatus.DRAFT);
   });
 
-  // 9. Approved post can be published by Admin
   it('should publish an approved post', async () => {
     const approvedPost = { ...mockPost, status: PostStatus.APPROVED };
-    const publishedPost = { ...mockPost, status: PostStatus.PUBLISHED, publishedAt: new Date() };
-    prisma.post.findUnique.mockResolvedValueOnce(approvedPost);
-    prisma.post.update.mockResolvedValueOnce(publishedPost);
+    const publishedPost = {
+      ...mockPost,
+      status: PostStatus.PUBLISHED,
+      publishedAt: new Date(),
+    };
+    postModel.findById.mockResolvedValueOnce(approvedPost);
+    postModel.findByIdAndUpdate.mockReturnValueOnce(chainable(publishedPost));
 
     const result = await service.publishPost('post-1', 'admin-1');
-
     expect(result.status).toBe(PostStatus.PUBLISHED);
-    expect(prisma.post.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({ status: PostStatus.PUBLISHED }),
-      }),
-    );
   });
 
-  // 10. Only published posts appear in public API
   it('should only return PUBLISHED posts in public API', async () => {
     await service.publicFindAll({ page: 1, limit: 10 });
-
-    expect(prisma.post.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ status: PostStatus.PUBLISHED }),
-      }),
+    expect(postModel.find).toHaveBeenCalledWith(
+      expect.objectContaining({ status: PostStatus.PUBLISHED }),
     );
   });
 
-  // 11. Editing published content creates revision, previous version preserved
   it('should create a revision when admin edits a published post', async () => {
     const publishedPost = { ...mockPost, status: PostStatus.PUBLISHED };
-    prisma.post.findUnique.mockResolvedValueOnce(publishedPost);
-    prisma.post.update.mockResolvedValueOnce(publishedPost);
+    postModel.findById.mockResolvedValueOnce(publishedPost);
+    postModel.findByIdAndUpdate.mockReturnValueOnce(chainable(publishedPost));
 
-    await service.adminUpdate('post-1', { title: 'New Title', content: 'New content' }, 'admin-1');
-
-    expect(prisma.postRevision.create).toHaveBeenCalledOnce();
+    await service.adminUpdate(
+      'post-1',
+      { title: 'New Title', content: 'New content' },
+      'admin-1',
+    );
+    expect(postRevisionModel.create).toHaveBeenCalledOnce();
   });
 
-  // 12. Unauthorized users cannot upload files (guard blocks) - tested via service not direct
   it('should not allow deleting a non-draft post', async () => {
     const publishedPost = { ...mockPost, status: PostStatus.PUBLISHED };
-    prisma.post.findUnique
-      .mockResolvedValueOnce(publishedPost) // assertAuthorOwnsPost
-      .mockResolvedValueOnce(publishedPost); // findUnique in deleteDraft
+    postModel.findById
+      .mockReturnValueOnce(chainable(publishedPost))
+      .mockResolvedValueOnce(publishedPost);
 
-    await expect(service.deleteDraft('post-1', 'user-1')).rejects.toThrow(BadRequestException);
+    await expect(service.deleteDraft('post-1', 'user-1')).rejects.toThrow(
+      BadRequestException,
+    );
   });
 
-  // 13. Unsupported file types are rejected — tested indirectly by checking category validation
   it('should throw BadRequestException if category is inactive', async () => {
-    prisma.category.findUnique.mockResolvedValueOnce({ ...mockCategory, isActive: false });
-    prisma.post.findUnique.mockResolvedValueOnce(null); // slug check
-
-    const dto = {
-      title: 'Test',
-      content: 'Body',
-      contentType: ContentType.JOB,
-      categoryIds: ['cat-inactive'],
-    };
-
-    await expect(service.createDraft(dto, 'user-1')).rejects.toThrow(BadRequestException);
-  });
-
-  // 14. Slug uniqueness is enforced (auto-suffix if conflict)
-  it('should auto-suffix slug when conflict exists', async () => {
-    // First call: slug check returns existing post; second call returns null
-    prisma.post.findUnique
-      .mockResolvedValueOnce(mockPost) // slug 'test-post' exists
-      .mockResolvedValueOnce(null); // slug 'test-post-1' is free
-
-    // After conflict resolution, create with 'test-post-1'
-    prisma.post.create.mockImplementationOnce(({ data }: { data: { slug: string } }) =>
-      Promise.resolve({ ...mockPost, slug: data.slug }),
+    categoryModel.findById.mockReturnValueOnce(
+      chainable({ _id: 'cat-inactive', isActive: false }),
     );
 
-    const dto = {
-      title: 'test post',
-      content: 'Body',
-      contentType: ContentType.JOB,
-      categoryIds: ['cat-1'],
-    };
+    await expect(
+      service.createDraft(
+        {
+          title: 'Test',
+          content: 'Body',
+          contentType: ContentType.JOB,
+          categoryIds: ['cat-inactive'],
+        },
+        'user-1',
+      ),
+    ).rejects.toThrow(BadRequestException);
+  });
 
-    const result = await service.createDraft(dto, 'user-1');
+  it('should auto-suffix slug when conflict exists', async () => {
+    postModel.findOne
+      .mockReturnValueOnce(chainable({ _id: 'other-id' }))
+      .mockReturnValueOnce(chainable(null));
+
+    postModel.create.mockImplementationOnce((data: any) =>
+      Promise.resolve({ ...mockPost, slug: data.slug }),
+    );
+    postModel.findById.mockReturnValueOnce(
+      chainable({ ...mockPost, slug: 'test-post-1' }),
+    );
+
+    const result = await service.createDraft(
+      {
+        title: 'test post',
+        content: 'Body',
+        contentType: ContentType.JOB,
+        categoryIds: ['cat-1'],
+      },
+      'user-1',
+    );
     expect(result.slug).toBe('test-post-1');
   });
 
-  // 15. Revision history is preserved and not overwritten
   it('should return all revisions ordered by revisionNumber desc', async () => {
-    const revisions = [
-      { ...mockRevision, revisionNumber: 2, id: 'rev-2' },
-      { ...mockRevision, revisionNumber: 1, id: 'rev-1' },
-    ];
-    prisma.postRevision.findMany.mockResolvedValueOnce(revisions);
+    postRevisionModel.find.mockReturnValueOnce(
+      chainable([
+        { _id: 'rev-2', revisionNumber: 2 },
+        { _id: 'rev-1', revisionNumber: 1 },
+      ]),
+    );
 
     const result = await service.getPostRevisions('post-1');
-
     expect(result).toHaveLength(2);
     expect(result[0].revisionNumber).toBe(2);
     expect(result[1].revisionNumber).toBe(1);

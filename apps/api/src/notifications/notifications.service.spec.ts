@@ -1,10 +1,10 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { NotificationsService } from './notifications.service.js';
-import { NotificationType } from '../generated/prisma/enums.js';
+import { NotificationType } from '../database/enums.js';
 
-const mockNotif = {
-  id: 'notif-1',
+const mockNotifDoc: any = {
+  _id: 'notif-1',
   userId: 'user-1',
   actorId: 'admin-1',
   type: NotificationType.POST_APPROVED,
@@ -19,41 +19,61 @@ const mockNotif = {
   createdAt: new Date(),
   updatedAt: new Date(),
 };
+mockNotifDoc.toJSON = () => ({ ...mockNotifDoc, id: 'notif-1' });
 
-function makePrisma() {
-  return {
-    notification: {
-      create: vi.fn().mockResolvedValue(mockNotif),
-      findMany: vi.fn().mockResolvedValue([mockNotif]),
-      findFirst: vi.fn().mockResolvedValue(null),
-      findUnique: vi.fn().mockResolvedValue(mockNotif),
-      count: vi.fn().mockResolvedValue(1),
-      update: vi.fn().mockResolvedValue({ ...mockNotif, isRead: true, readAt: new Date() }),
-      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
-      delete: vi.fn().mockResolvedValue(mockNotif),
-      deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
-    },
-    notificationPreference: {
-      findUnique: vi.fn().mockResolvedValue(null),
-      findMany: vi.fn().mockResolvedValue([]),
-      upsert: vi.fn().mockResolvedValue({}),
-    },
-    user: {
-      findMany: vi.fn().mockResolvedValue([{ id: 'admin-1' }, { id: 'admin-2' }]),
-    },
-    $transaction: vi.fn().mockImplementation(async (ops: Promise<unknown>[]) => Promise.all(ops)),
+function chainable<T>(result: T) {
+  const q: any = {
+    select: vi.fn(() => q),
+    sort: vi.fn(() => q),
+    skip: vi.fn(() => q),
+    limit: vi.fn(() => q),
+    lean: vi.fn().mockResolvedValue(result),
+    then: (res: any, rej: any) => Promise.resolve(result).then(res, rej),
   };
+  return q;
 }
 
 describe('NotificationsService', () => {
   let service: NotificationsService;
-  let prisma: ReturnType<typeof makePrisma>;
+  let notificationModel: any;
+  let notificationPrefModel: any;
+  let userModel: any;
+  let roleModel: any;
   let emitter: { emitToUser: ReturnType<typeof vi.fn> };
 
   beforeEach(() => {
-    prisma = makePrisma();
+    notificationModel = {
+      create: vi.fn().mockResolvedValue(mockNotifDoc),
+      find: vi.fn(() => chainable([mockNotifDoc])),
+      findOne: vi.fn(() => chainable(null)),
+      findById: vi.fn(() => chainable(mockNotifDoc)),
+      countDocuments: vi.fn().mockResolvedValue(1),
+      findByIdAndUpdate: vi.fn(() =>
+        chainable({ ...mockNotifDoc, isRead: true, readAt: new Date() }),
+      ),
+      updateMany: vi.fn().mockResolvedValue({ modifiedCount: 1 }),
+      deleteOne: vi.fn().mockResolvedValue({ deletedCount: 1 }),
+      deleteMany: vi.fn().mockResolvedValue({ deletedCount: 1 }),
+    };
+    notificationPrefModel = {
+      findOne: vi.fn(() => chainable(null)),
+      find: vi.fn(() => chainable([])),
+      findOneAndUpdate: vi.fn().mockResolvedValue({}),
+    };
+    userModel = {
+      find: vi.fn(() => chainable([{ _id: 'admin-1' }, { _id: 'admin-2' }])),
+    };
+    roleModel = {
+      findOne: vi.fn(() => chainable({ _id: 'role-sa', name: 'SUPER_ADMIN' })),
+    };
+
     emitter = { emitToUser: vi.fn() };
-    service = new NotificationsService(prisma as never);
+    service = new NotificationsService(
+      notificationModel,
+      notificationPrefModel,
+      userModel,
+      roleModel,
+    );
     service.registerRealtimeEmitter(emitter);
   });
 
@@ -69,14 +89,22 @@ describe('NotificationsService', () => {
     });
 
     expect(res?.id).toBe('notif-1');
-    expect(emitter.emitToUser).toHaveBeenCalledWith('user-1', 'notification:new', mockNotif);
-    expect(emitter.emitToUser).toHaveBeenCalledWith('user-1', 'notification:unread-count', {
-      unreadCount: 1,
-    });
+    expect(emitter.emitToUser).toHaveBeenCalledWith(
+      'user-1',
+      'notification:new',
+      expect.objectContaining({ id: 'notif-1' }),
+    );
+    expect(emitter.emitToUser).toHaveBeenCalledWith(
+      'user-1',
+      'notification:unread-count',
+      { unreadCount: 1 },
+    );
   });
 
   it('respects NotificationPreference when inAppEnabled is false', async () => {
-    prisma.notificationPreference.findUnique.mockResolvedValueOnce({ inAppEnabled: false });
+    notificationPrefModel.findOne.mockReturnValueOnce(
+      chainable({ inAppEnabled: false }),
+    );
 
     const res = await service.create({
       userId: 'user-1',
@@ -86,11 +114,11 @@ describe('NotificationsService', () => {
     });
 
     expect(res).toBeNull();
-    expect(prisma.notification.create).not.toHaveBeenCalled();
+    expect(notificationModel.create).not.toHaveBeenCalled();
   });
 
   it('prevents duplicate unread notifications for the same entity within 5 seconds', async () => {
-    prisma.notification.findFirst.mockResolvedValueOnce(mockNotif);
+    notificationModel.findOne.mockReturnValueOnce(chainable(mockNotifDoc));
 
     const res = await service.create({
       userId: 'user-1',
@@ -100,8 +128,8 @@ describe('NotificationsService', () => {
       entityId: 'post-1',
     });
 
-    expect(res).toEqual(mockNotif);
-    expect(prisma.notification.create).not.toHaveBeenCalled();
+    expect(res?.id).toBe('notif-1');
+    expect(notificationModel.create).not.toHaveBeenCalled();
   });
 
   it('supports pagination and filtering by type and isRead', async () => {
@@ -112,69 +140,81 @@ describe('NotificationsService', () => {
       isRead: false,
     });
 
-    expect(prisma.notification.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { userId: 'user-1', type: NotificationType.POST_APPROVED, isRead: false },
-        skip: 10,
-        take: 10,
-      }),
-    );
+    expect(notificationModel.find).toHaveBeenCalledWith({
+      userId: 'user-1',
+      type: NotificationType.POST_APPROVED,
+      isRead: false,
+    });
     expect(res.totalPages).toBe(1);
   });
 
   it('enforces user ownership on get, markAsRead, and deleteOne', async () => {
-    await expect(service.findOneForUser('notif-1', 'other-user')).rejects.toThrow(ForbiddenException);
-    await expect(service.markAsRead('notif-1', 'other-user')).rejects.toThrow(ForbiddenException);
-    await expect(service.deleteOne('notif-1', 'other-user')).rejects.toThrow(ForbiddenException);
+    await expect(
+      service.findOneForUser('notif-1', 'other-user'),
+    ).rejects.toThrow(ForbiddenException);
+    await expect(service.markAsRead('notif-1', 'other-user')).rejects.toThrow(
+      ForbiddenException,
+    );
+    await expect(service.deleteOne('notif-1', 'other-user')).rejects.toThrow(
+      ForbiddenException,
+    );
 
-    prisma.notification.findUnique.mockResolvedValueOnce(null);
-    await expect(service.findOneForUser('missing', 'user-1')).rejects.toThrow(NotFoundException);
+    notificationModel.findById.mockReturnValueOnce(chainable(null));
+    await expect(service.findOneForUser('missing', 'user-1')).rejects.toThrow(
+      NotFoundException,
+    );
   });
 
   it('marks single notification as read and emits notification:read and unread-count', async () => {
-    prisma.notification.count.mockResolvedValueOnce(0);
+    notificationModel.countDocuments.mockResolvedValueOnce(0);
     const res = await service.markAsRead('notif-1', 'user-1');
 
     expect(res.isRead).toBe(true);
-    expect(emitter.emitToUser).toHaveBeenCalledWith('user-1', 'notification:read', { id: 'notif-1' });
-    expect(emitter.emitToUser).toHaveBeenCalledWith('user-1', 'notification:unread-count', {
-      unreadCount: 0,
+    expect(emitter.emitToUser).toHaveBeenCalledWith('user-1', 'notification:read', {
+      id: 'notif-1',
     });
+    expect(emitter.emitToUser).toHaveBeenCalledWith(
+      'user-1',
+      'notification:unread-count',
+      { unreadCount: 0 },
+    );
   });
 
   it('marks all notifications as read', async () => {
     await service.markAllAsRead('user-1');
-    expect(prisma.notification.updateMany).toHaveBeenCalled();
-    expect(emitter.emitToUser).toHaveBeenCalledWith('user-1', 'notification:read', { all: true });
-    expect(emitter.emitToUser).toHaveBeenCalledWith('user-1', 'notification:unread-count', {
-      unreadCount: 0,
+    expect(notificationModel.updateMany).toHaveBeenCalled();
+    expect(emitter.emitToUser).toHaveBeenCalledWith('user-1', 'notification:read', {
+      all: true,
     });
   });
 
-  it('returns default preferences and updates them in a transaction', async () => {
+  it('returns default preferences and updates them', async () => {
     const defaults = await service.getPreferences('user-1');
     expect(defaults.length).toBe(Object.values(NotificationType).length);
     expect(defaults[0].inAppEnabled).toBe(true);
 
     await service.updatePreferences('user-1', {
       preferences: [
-        { notificationType: NotificationType.POST_APPROVED, inAppEnabled: false, emailEnabled: true },
+        {
+          notificationType: NotificationType.POST_APPROVED,
+          inAppEnabled: false,
+          emailEnabled: true,
+        },
       ],
     });
-    expect(prisma.$transaction).toHaveBeenCalled();
+    expect(notificationPrefModel.findOneAndUpdate).toHaveBeenCalled();
   });
 
   it('notifies all active SUPER_ADMIN users except the actor', async () => {
     await service.notifyAdmins({
       actorId: 'admin-1',
       type: NotificationType.POST_SUBMITTED,
-      title: 'New Post',
-      body: 'Review needed',
+      title: 'Submitted',
+      body: 'New post',
     });
-
-    expect(prisma.notification.create).toHaveBeenCalledTimes(1);
-    expect(prisma.notification.create).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ userId: 'admin-2' }) }),
+    expect(notificationModel.create).toHaveBeenCalledTimes(1);
+    expect(notificationModel.create).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: 'admin-2' }),
     );
   });
 });

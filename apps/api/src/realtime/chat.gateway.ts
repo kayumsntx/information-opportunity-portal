@@ -8,13 +8,19 @@ import {
   MessageBody,
 } from '@nestjs/websockets';
 import { Logger, OnModuleInit } from '@nestjs/common';
+import { InjectModel } from '@nestjs/mongoose';
 import { JwtService } from '@nestjs/jwt';
+import type { Model } from 'mongoose';
 import type { Server, Socket } from 'socket.io';
-import { PrismaService } from '../database/prisma.service.js';
 import { ChatService } from '../chat/chat.service.js';
 import { GroupsService } from '../groups/groups.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
-import { AccountStatus } from '../generated/prisma/enums.js';
+import { AccountStatus } from '../database/enums.js';
+import { User, UserDocument } from '../database/schemas/auth.schema.js';
+import {
+  Conversation,
+  ConversationDocument,
+} from '../database/schemas/community.schema.js';
 import { getJwtSecret } from '../auth/constants/jwt.config.js';
 
 @WebSocketGateway({
@@ -41,7 +47,9 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect, On
 
   constructor(
     private readonly jwtService: JwtService,
-    private readonly prisma: PrismaService,
+    @InjectModel(User.name) private readonly userModel: Model<UserDocument>,
+    @InjectModel(Conversation.name)
+    private readonly conversationModel: Model<ConversationDocument>,
     private readonly chatService: ChatService,
     private readonly groupsService: GroupsService,
     private readonly notificationsService?: NotificationsService,
@@ -102,39 +110,36 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect, On
         return;
       }
 
-      const user = await this.prisma.user.findUnique({
-        where: { id: payload.sub },
-        select: {
-          id: true,
-          status: true,
-          profile: { select: { showOnlineStatus: true } },
-        },
-      });
+      const user = await this.userModel
+        .findById(payload.sub)
+        .select('status profile.showOnlineStatus')
+        .lean();
 
       if (!user || user.status !== AccountStatus.ACTIVE) {
         client.disconnect(true);
         return;
       }
 
-      client.data.userId = user.id;
+      const uid = user._id.toString();
+      client.data.userId = uid;
       client.data.showOnlineStatus = user.profile?.showOnlineStatus ?? true;
 
-      await client.join(`user:${user.id}`);
+      await client.join(`user:${uid}`);
 
-      const sockets = this.onlineUsers.get(user.id) ?? new Set<string>();
+      const sockets = this.onlineUsers.get(uid) ?? new Set<string>();
       const wasOffline = sockets.size === 0;
       sockets.add(client.id);
-      this.onlineUsers.set(user.id, sockets);
+      this.onlineUsers.set(uid, sockets);
 
       if (wasOffline && client.data.showOnlineStatus) {
-        this.server.emit('presence:online', { userId: user.id });
+        this.server.emit('presence:online', { userId: uid });
       }
       client.emit('presence:update', {
         onlineUserIds: Array.from(this.onlineUsers.keys()),
       });
 
       if (this.notificationsService) {
-        const { unreadCount } = await this.notificationsService.getUnreadCount(user.id);
+        const { unreadCount } = await this.notificationsService.getUnreadCount(uid);
         client.emit('notification:unread-count', { unreadCount });
       }
     } catch {
@@ -152,10 +157,10 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect, On
       sockets.delete(client.id);
       if (sockets.size === 0) {
         this.onlineUsers.delete(userId);
-        await this.prisma.userProfile.updateMany({
-          where: { userId },
-          data: { lastSeenAt: new Date() },
-        });
+        await this.userModel.updateOne(
+          { _id: userId },
+          { $set: { 'profile.lastSeenAt': new Date() } },
+        );
         if (client.data.showOnlineStatus) {
           this.server.emit('presence:offline', { userId, lastSeenAt: new Date().toISOString() });
         }
@@ -203,13 +208,14 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect, On
 
     this.server.to(`conversation:${payload.conversationId}`).emit('message:new', msg);
 
-    const members = await this.prisma.conversationMember.findMany({
-      where: { conversationId: payload.conversationId },
-      select: { userId: true },
-    });
-    for (const m of members) {
-      if (m.userId !== userId) {
-        this.server.to(`user:${m.userId}`).emit('notification:new', {
+    const conv = await this.conversationModel
+      .findById(payload.conversationId)
+      .select('participants.userId')
+      .lean();
+    for (const m of conv?.participants || []) {
+      const memberId = m.userId.toString();
+      if (memberId !== userId) {
+        this.server.to(`user:${memberId}`).emit('notification:new', {
           type: 'PRIVATE_MESSAGE',
           conversationId: payload.conversationId,
           message: msg,

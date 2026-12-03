@@ -1,8 +1,16 @@
 import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { InjectModel } from '@nestjs/mongoose';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
-import { PrismaService } from '../../database/prisma.service.js';
+import type { Model } from 'mongoose';
 import { getJwtSecret } from '../constants/jwt.config.js';
+import { AccountStatus } from '../../database/enums.js';
+import {
+  PermissionDocument,
+  RoleDocument,
+  User,
+  UserDocument,
+} from '../../database/schemas/auth.schema.js';
 
 export interface JwtPayload {
   sub: string;
@@ -14,7 +22,9 @@ export interface JwtPayload {
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
-  constructor(private readonly prisma: PrismaService) {
+  constructor(
+    @InjectModel(User.name) private readonly userModel: Model<UserDocument>,
+  ) {
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
       ignoreExpiration: false,
@@ -27,49 +37,36 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       throw new UnauthorizedException('Invalid token payload');
     }
 
-    const user = await this.prisma.user.findUnique({
-      where: { id: payload.sub },
-      include: {
-        profile: true,
-        userRoles: {
-          include: {
-            role: {
-              include: {
-                rolePermissions: {
-                  include: {
-                    permission: true,
-                  },
-                },
-              },
-            },
-          },
-        },
-      },
+    const user = await this.userModel.findById(payload.sub).populate({
+      path: 'roleIds',
+      populate: { path: 'permissionIds' },
     });
 
     if (!user) {
       throw new UnauthorizedException('User account no longer exists');
     }
 
-    if (user.status !== 'ACTIVE') {
+    if (user.status !== AccountStatus.ACTIVE) {
       throw new UnauthorizedException('User account is not active');
     }
 
-    const roles = user.userRoles.map((ur) => ur.role.name);
+    const populatedRoles = (user.roleIds || []) as unknown as Array<
+      Omit<RoleDocument, 'permissionIds'> & { permissionIds?: PermissionDocument[] }
+    >;
+
+    const roles = populatedRoles.map((r) => r.name);
     const permissions = Array.from(
       new Set(
-        user.userRoles.flatMap((ur) =>
-          ur.role?.rolePermissions
-            ? ur.role.rolePermissions.map((rp) => rp.permission.name)
-            : [],
+        populatedRoles.flatMap((r) =>
+          (r.permissionIds || []).map((p) => p.name),
         ),
       ),
     );
 
     return {
-      id: user.id,
+      id: user._id.toString(),
       email: user.email,
-      phone: user.phone,
+      phone: user.phone ?? null,
       status: user.status,
       emailVerified: user.emailVerified,
       roles,

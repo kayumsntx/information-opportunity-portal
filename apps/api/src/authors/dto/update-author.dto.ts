@@ -6,7 +6,7 @@ import {
   MaxLength,
   MinLength,
 } from 'class-validator';
-import { AuthorStatus, AuthorType } from '../../generated/prisma/enums.js';
+import { AuthorStatus, AuthorType } from '../../database/enums.js';
 
 export class UpdateAuthorDto {
   @ApiPropertyOptional({

@@ -12,7 +12,7 @@ import { RolesGuard } from '../auth/guards/roles.guard.js';
 import { Roles } from '../auth/decorators/roles.decorator.js';
 import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 import { SystemRole } from '../auth/constants/rbac.constants.js';
-import { ReportStatus } from '../generated/prisma/enums.js';
+import { ReportStatus } from '../database/enums.js';
 import { AdminReportsService, ReviewChatReportDto } from './admin-reports.service.js';
 
 @Controller('api/v1/admin')

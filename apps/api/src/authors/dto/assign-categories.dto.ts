@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { ArrayNotEmpty, IsArray, IsUUID } from 'class-validator';
+import { ArrayNotEmpty, IsArray, IsMongoId } from 'class-validator';
 
 export class AssignCategoriesDto {
   @ApiProperty({
@@ -9,6 +9,6 @@ export class AssignCategoriesDto {
   })
   @IsArray({ message: 'categoryIds must be an array' })
   @ArrayNotEmpty({ message: 'categoryIds array must not be empty' })
-  @IsUUID('4', { each: true, message: 'Each categoryId must be a valid UUID' })
+  @IsMongoId({ each: true, message: 'Each categoryId must be a valid MongoDB ObjectId' })
   categoryIds!: string[];
 }

@@ -2,10 +2,10 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsBoolean,
   IsInt,
+  IsMongoId,
   IsNotEmpty,
   IsOptional,
   IsString,
-  IsUUID,
   Matches,
   MaxLength,
   Min,
@@ -65,7 +65,7 @@ export class CreateCategoryDto {
     nullable: true,
   })
   @IsOptional()
-  @IsUUID('4', { message: 'parentId must be a valid UUID' })
+  @IsMongoId({ message: 'parentId must be a valid MongoDB ObjectId' })
   parentId?: string | null;
 
   @ApiPropertyOptional({

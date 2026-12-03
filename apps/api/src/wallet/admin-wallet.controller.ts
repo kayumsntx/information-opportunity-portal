@@ -14,7 +14,7 @@ import { RolesGuard } from '../auth/guards/roles.guard.js';
 import { Roles } from '../auth/decorators/roles.decorator.js';
 import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 import { SystemRole } from '../auth/constants/rbac.constants.js';
-import { WithdrawalStatus } from '../generated/prisma/enums.js';
+import { WithdrawalStatus } from '../database/enums.js';
 import { WalletService } from './wallet.service.js';
 import {
   CreatePointRuleDto,

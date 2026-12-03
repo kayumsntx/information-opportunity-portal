@@ -1,7 +1,14 @@
 import { Injectable } from '@nestjs/common';
-import { PrismaService } from '../database/prisma.service.js';
-import type { Prisma } from '../generated/prisma/client.js';
-import { ContentType, PostStatus } from '../generated/prisma/enums.js';
+import { InjectModel } from '@nestjs/mongoose';
+import { Types, type Model } from 'mongoose';
+import { ContentType, PostStatus } from '../database/enums.js';
+import {
+  Category,
+  CategoryDocument,
+  Post,
+  PostDocument,
+} from '../database/schemas/content.schema.js';
+import { UserDocument } from '../database/schemas/auth.schema.js';
 import { SearchQueryDto, SearchSuggestionsDto } from './dto/search-query.dto.js';
 
 const DEADLINE_RELEVANT_TYPES: ContentType[] = [
@@ -12,63 +19,69 @@ const DEADLINE_RELEVANT_TYPES: ContentType[] = [
   ContentType.TRAINING,
 ];
 
-const PUBLIC_SEARCH_SELECT = {
-  id: true,
-  title: true,
-  slug: true,
-  excerpt: true,
-  featuredImage: true,
-  contentType: true,
-  language: true,
-  country: true,
-  organization: true,
-  sourceName: true,
-  applicationDeadline: true,
-  publishedAt: true,
-  isFeatured: true,
-  viewsCount: true,
-  createdAt: true,
-  author: {
-    select: {
-      id: true,
-      username: true,
-      profile: {
-        select: {
-          firstName: true,
-          lastName: true,
-          displayName: true,
-        },
-      },
-    },
-  },
-  postCategories: {
-    select: {
-      isPrimary: true,
-      category: {
-        select: {
-          id: true,
-          name: true,
-          slug: true,
-        },
-      },
-    },
-  },
-  postTags: {
-    select: {
-      tag: {
-        select: {
-          id: true,
-          name: true,
-          slug: true,
-        },
-      },
-    },
-  },
-};
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 @Injectable()
 export class SearchService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    @InjectModel(Post.name) private readonly postModel: Model<PostDocument>,
+    @InjectModel(Category.name)
+    private readonly categoryModel: Model<CategoryDocument>,
+  ) {}
+
+  private formatSearchPost(post: any) {
+    const id = post._id?.toString ? post._id.toString() : post.id;
+    const authorDoc = post.authorId as UserDocument | null;
+    const categories = (post.categoryIds || []) as CategoryDocument[];
+
+    return {
+      id,
+      title: post.title,
+      slug: post.slug,
+      excerpt: post.excerpt ?? null,
+      featuredImage: post.featuredImage ?? null,
+      contentType: post.contentType,
+      language: post.language,
+      country: post.country ?? null,
+      organization: post.organization ?? null,
+      sourceName: post.sourceName ?? null,
+      applicationDeadline: post.applicationDeadline ?? null,
+      publishedAt: post.publishedAt ?? null,
+      isFeatured: Boolean(post.isFeatured),
+      viewsCount: post.viewsCount ?? 0,
+      createdAt: post.createdAt,
+      author: authorDoc && authorDoc._id
+        ? {
+            id: authorDoc._id.toString(),
+            username: authorDoc.profile?.displayName ?? authorDoc.email,
+            profile: authorDoc.profile
+              ? {
+                  firstName: authorDoc.profile.firstName ?? null,
+                  lastName: authorDoc.profile.lastName ?? null,
+                  displayName: authorDoc.profile.displayName ?? null,
+                }
+              : null,
+          }
+        : null,
+      postCategories: categories.map((cat, idx) => ({
+        isPrimary: idx === 0,
+        category: {
+          id: cat._id ? cat._id.toString() : String(cat),
+          name: cat.name,
+          slug: cat.slug,
+        },
+      })),
+      postTags: (post.tags || []).map((t: string) => ({
+        tag: {
+          id: t,
+          name: t,
+          slug: t.toLowerCase().replace(/\s+/g, '-'),
+        },
+      })),
+    };
+  }
 
   async search(dto: SearchQueryDto) {
     const page = dto.page ?? 1;
@@ -76,55 +89,23 @@ export class SearchService {
     const skip = (page - 1) * limit;
     const normalizedQuery = dto.q ? dto.q.trim().replace(/\s+/g, ' ') : '';
 
-    const where = await this.buildWhereClause(dto, normalizedQuery);
+    const filter = await this.buildFilter(dto, normalizedQuery);
     const sortBy = dto.sortBy ?? (normalizedQuery ? 'relevant' : 'latest');
+    const sort = this.buildSort(sortBy, Boolean(normalizedQuery));
 
-    let items: unknown[] = [];
-    let totalItems = 0;
+    const [rows, totalItems] = await Promise.all([
+      this.postModel
+        .find(filter)
+        .populate('authorId', 'email profile')
+        .populate('categoryIds', 'name slug')
+        .sort(sort)
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      this.postModel.countDocuments(filter),
+    ]);
 
-    if (sortBy === 'relevant' && normalizedQuery) {
-      const rankedIds = await this.getRelevanceOrderedIds(normalizedQuery, where, skip, limit);
-      if (rankedIds !== null) {
-        totalItems = rankedIds.total;
-        if (rankedIds.ids.length > 0) {
-          const rows = await this.prisma.post.findMany({
-            where: { id: { in: rankedIds.ids } },
-            select: PUBLIC_SEARCH_SELECT,
-          });
-          const rowMap = new Map(rows.map((r) => [r.id, r]));
-          items = rankedIds.ids.map((id) => rowMap.get(id)).filter(Boolean);
-        }
-      } else {
-        // Fallback when $queryRaw is not used or unavailable
-        const [rows, total] = await Promise.all([
-          this.prisma.post.findMany({
-            where,
-            skip,
-            take: limit,
-            select: PUBLIC_SEARCH_SELECT,
-            orderBy: [{ isFeatured: 'desc' }, { publishedAt: 'desc' }],
-          }),
-          this.prisma.post.count({ where }),
-        ]);
-        items = rows;
-        totalItems = total;
-      }
-    } else {
-      const orderBy = this.buildOrderBy(sortBy);
-      const [rows, total] = await Promise.all([
-        this.prisma.post.findMany({
-          where,
-          skip,
-          take: limit,
-          select: PUBLIC_SEARCH_SELECT,
-          orderBy,
-        }),
-        this.prisma.post.count({ where }),
-      ]);
-      items = rows;
-      totalItems = total;
-    }
-
+    const items = rows.map((r) => this.formatSearchPost(r));
     const totalPages = Math.ceil(totalItems / limit);
 
     return {
@@ -169,113 +150,110 @@ export class SearchService {
       };
     }
 
+    const rx = new RegExp(escapeRegex(q), 'i');
+
     const [posts, categories] = await Promise.all([
-      this.prisma.post.findMany({
-        where: {
+      this.postModel
+        .find({
           status: PostStatus.PUBLISHED,
-          OR: [
-            { title: { contains: q, mode: 'insensitive' } },
-            { organization: { contains: q, mode: 'insensitive' } },
-          ],
-        },
-        select: {
-          id: true,
-          title: true,
-          slug: true,
-          contentType: true,
-        },
-        orderBy: [{ isFeatured: 'desc' }, { publishedAt: 'desc' }],
-        take: limit,
-      }),
-      this.prisma.category.findMany({
-        where: {
+          $or: [{ title: rx }, { organization: rx }],
+        })
+        .select('title slug contentType')
+        .sort({ isFeatured: -1, publishedAt: -1 })
+        .limit(limit)
+        .lean(),
+      this.categoryModel
+        .find({
           isActive: true,
-          name: { contains: q, mode: 'insensitive' },
-        },
-        select: {
-          id: true,
-          name: true,
-          slug: true,
-        },
-        orderBy: { order: 'asc' },
-        take: 5,
-      }),
+          name: rx,
+        })
+        .select('name slug')
+        .sort({ order: 1 })
+        .limit(5)
+        .lean(),
     ]);
 
     return {
       success: true,
-      data: { posts, categories },
+      data: {
+        posts: posts.map((p) => ({
+          id: p._id.toString(),
+          title: p.title,
+          slug: p.slug,
+          contentType: p.contentType,
+        })),
+        categories: categories.map((c) => ({
+          id: c._id.toString(),
+          name: c.name,
+          slug: c.slug,
+        })),
+      },
     };
   }
 
-  // ─── Private Helpers ─────────────────────────────────────────────────────────
-
-  private async resolveCategoryIds(dto: SearchQueryDto): Promise<string[] | null> {
+  private async resolveCategoryIds(dto: SearchQueryDto): Promise<Types.ObjectId[] | null> {
     const idInputs = dto.categoryId
-      ? dto.categoryId.split(',').map((s) => s.trim()).filter(Boolean)
+      ? dto.categoryId.split(',').map((s) => s.trim()).filter((s) => Types.ObjectId.isValid(s))
       : [];
     const slugInputs = dto.category
       ? dto.category.split(',').map((s) => s.trim()).filter(Boolean)
       : [];
 
     if (idInputs.length === 0 && slugInputs.length === 0) {
+      if (dto.categoryId) return [];
       return null;
     }
 
-    const matchedCategories = await this.prisma.category.findMany({
-      where: {
-        isActive: true,
-        OR: [
-          ...(idInputs.length > 0 ? [{ id: { in: idInputs } }] : []),
-          ...(slugInputs.length > 0 ? [{ slug: { in: slugInputs } }] : []),
-        ],
-      },
-      select: {
-        id: true,
-        children: {
-          where: { isActive: true },
-          select: { id: true },
-        },
-      },
-    });
+    const orClauses: Record<string, unknown>[] = [];
+    if (idInputs.length > 0) {
+      orClauses.push({ _id: { $in: idInputs.map((id) => new Types.ObjectId(id)) } });
+    }
+    if (slugInputs.length > 0) {
+      orClauses.push({ slug: { $in: slugInputs } });
+    }
 
-    const allIds = new Set<string>();
-    for (const cat of matchedCategories) {
-      allIds.add(cat.id);
-      for (const child of cat.children) {
-        allIds.add(child.id);
+    const matchedCategories = await this.categoryModel
+      .find({ isActive: true, $or: orClauses })
+      .select('_id')
+      .lean();
+
+    const parentIds = matchedCategories.map((c) => c._id);
+    if (parentIds.length === 0) return [];
+
+    const childCategories = await this.categoryModel
+      .find({ parentId: { $in: parentIds }, isActive: true })
+      .select('_id')
+      .lean();
+
+    const seen = new Set<string>();
+    const allIds: Types.ObjectId[] = [];
+    for (const doc of [...matchedCategories, ...childCategories]) {
+      const key = doc._id.toString();
+      if (!seen.has(key)) {
+        seen.add(key);
+        allIds.push(doc._id as Types.ObjectId);
       }
     }
 
-    // If user passed explicit IDs that didn't match active categories, preserve empty-match behavior
-    return Array.from(allIds);
+    return allIds;
   }
 
-  private async buildWhereClause(
+  private async buildFilter(
     dto: SearchQueryDto,
     normalizedQuery: string,
-  ): Promise<Prisma.PostWhereInput> {
-    const andConditions: Prisma.PostWhereInput[] = [
-      { status: PostStatus.PUBLISHED },
-    ];
+  ): Promise<Record<string, unknown>> {
+    const andConditions: Record<string, unknown>[] = [{ status: PostStatus.PUBLISHED }];
 
     if (normalizedQuery) {
+      const rx = new RegExp(escapeRegex(normalizedQuery), 'i');
       andConditions.push({
-        OR: [
-          { title: { contains: normalizedQuery, mode: 'insensitive' } },
-          { excerpt: { contains: normalizedQuery, mode: 'insensitive' } },
-          { content: { contains: normalizedQuery, mode: 'insensitive' } },
-          { organization: { contains: normalizedQuery, mode: 'insensitive' } },
-          { sourceName: { contains: normalizedQuery, mode: 'insensitive' } },
-          {
-            postTags: {
-              some: {
-                tag: {
-                  name: { contains: normalizedQuery, mode: 'insensitive' },
-                },
-              },
-            },
-          },
+        $or: [
+          { title: rx },
+          { excerpt: rx },
+          { content: rx },
+          { organization: rx },
+          { sourceName: rx },
+          { tags: rx },
         ],
       });
     }
@@ -283,16 +261,9 @@ export class SearchService {
     const categoryIds = await this.resolveCategoryIds(dto);
     if (categoryIds !== null) {
       if (categoryIds.length === 0) {
-        // Force empty result set when requested category does not exist
-        andConditions.push({ id: '__no_matching_category__' });
+        andConditions.push({ _id: { $in: [] } });
       } else {
-        andConditions.push({
-          postCategories: {
-            some: {
-              categoryId: { in: categoryIds },
-            },
-          },
-        });
+        andConditions.push({ categoryIds: { $in: categoryIds } });
       }
     }
 
@@ -301,17 +272,13 @@ export class SearchService {
     }
 
     if (dto.country) {
-      andConditions.push({
-        country: { contains: dto.country, mode: 'insensitive' },
-      });
+      andConditions.push({ country: new RegExp(escapeRegex(dto.country), 'i') });
     }
 
     if (dto.organization) {
+      const rx = new RegExp(escapeRegex(dto.organization), 'i');
       andConditions.push({
-        OR: [
-          { organization: { contains: dto.organization, mode: 'insensitive' } },
-          { sourceName: { contains: dto.organization, mode: 'insensitive' } },
-        ],
+        $or: [{ organization: rx }, { sourceName: rx }],
       });
     }
 
@@ -323,141 +290,95 @@ export class SearchService {
       andConditions.push({ isFeatured: dto.featured });
     }
 
-    // Publication Date Filtering
     const pubDateRange = this.resolvePublicationDateRange(dto);
     if (pubDateRange) {
       andConditions.push({ publishedAt: pubDateRange });
     }
 
-    // Application Deadline Filtering (only for deadline-relevant content types)
     const deadlineFilter = this.resolveDeadlineFilter(dto);
     if (deadlineFilter) {
       andConditions.push({
-        contentType: { in: DEADLINE_RELEVANT_TYPES },
+        contentType: { $in: DEADLINE_RELEVANT_TYPES },
         applicationDeadline: deadlineFilter,
       });
     }
 
-    return { AND: andConditions };
+    return { $and: andConditions };
   }
 
-  private resolvePublicationDateRange(dto: SearchQueryDto): Prisma.DateTimeNullableFilter | null {
+  private resolvePublicationDateRange(dto: SearchQueryDto): Record<string, Date> | null {
     const now = new Date();
-    let gte: Date | undefined;
-    let lte: Date | undefined;
+    let $gte: Date | undefined;
+    let $lte: Date | undefined;
 
     if (dto.datePreset === 'today') {
-      gte = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-      lte = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+      $gte = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+      $lte = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
     } else if (dto.datePreset === 'last_7_days') {
-      gte = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+      $gte = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
     } else if (dto.datePreset === 'last_30_days') {
-      gte = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+      $gte = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
     } else if (dto.datePreset === 'last_90_days') {
-      gte = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
+      $gte = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
     }
 
-    if (dto.dateFrom) gte = new Date(dto.dateFrom);
-    if (dto.dateTo) lte = new Date(dto.dateTo);
+    if (dto.dateFrom) $gte = new Date(dto.dateFrom);
+    if (dto.dateTo) $lte = new Date(dto.dateTo);
 
-    if (!gte && !lte) return null;
-    return { ...(gte ? { gte } : {}), ...(lte ? { lte } : {}) };
+    if (!$gte && !$lte) return null;
+    return { ...($gte ? { $gte } : {}), ...($lte ? { $lte } : {}) };
   }
 
-  private resolveDeadlineFilter(dto: SearchQueryDto): Prisma.DateTimeNullableFilter | null {
+  private resolveDeadlineFilter(dto: SearchQueryDto): Record<string, Date> | null {
     const now = new Date();
-    let gte: Date | undefined;
-    let lte: Date | undefined;
-    let lt: Date | undefined;
+    let $gte: Date | undefined;
+    let $lte: Date | undefined;
+    let $lt: Date | undefined;
 
     if (dto.deadlineStatus === 'closing_today') {
-      gte = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-      lte = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+      $gte = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+      $lte = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
     } else if (dto.deadlineStatus === 'closing_soon' || dto.deadlineStatus === 'closing_7_days') {
-      gte = now;
-      lte = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+      $gte = now;
+      $lte = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
     } else if (dto.deadlineStatus === 'closing_30_days') {
-      gte = now;
-      lte = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+      $gte = now;
+      $lte = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
     } else if (dto.deadlineStatus === 'expired') {
-      lt = now;
+      $lt = now;
     }
 
-    if (dto.deadlineFrom) gte = new Date(dto.deadlineFrom);
-    if (dto.deadlineTo) lte = new Date(dto.deadlineTo);
+    if (dto.deadlineFrom) $gte = new Date(dto.deadlineFrom);
+    if (dto.deadlineTo) $lte = new Date(dto.deadlineTo);
 
-    if (!gte && !lte && !lt) return null;
+    if (!$gte && !$lte && !$lt) return null;
     return {
-      ...(gte ? { gte } : {}),
-      ...(lte ? { lte } : {}),
-      ...(lt ? { lt } : {}),
+      ...($gte ? { $gte } : {}),
+      ...($lte ? { $lte } : {}),
+      ...($lt ? { $lt } : {}),
     };
   }
 
-  private buildOrderBy(sortBy: string): Prisma.PostOrderByWithRelationInput[] {
+  private buildSort(
+    sortBy: string,
+    hasQuery: boolean,
+  ): Record<string, 1 | -1> {
     switch (sortBy) {
       case 'oldest':
-        return [{ publishedAt: 'asc' }, { createdAt: 'asc' }];
+        return { publishedAt: 1, createdAt: 1 };
       case 'deadline_soonest':
-        return [{ applicationDeadline: { sort: 'asc', nulls: 'last' } }, { publishedAt: 'desc' }];
+        return { applicationDeadline: 1, publishedAt: -1 };
       case 'deadline_latest':
-        return [{ applicationDeadline: { sort: 'desc', nulls: 'last' } }, { publishedAt: 'desc' }];
+        return { applicationDeadline: -1, publishedAt: -1 };
       case 'title_asc':
-        return [{ title: 'asc' }];
+        return { title: 1 };
+      case 'relevant':
+        return hasQuery
+          ? { isFeatured: -1, publishedAt: -1 }
+          : { publishedAt: -1, createdAt: -1 };
       case 'latest':
       default:
-        return [{ publishedAt: 'desc' }, { createdAt: 'desc' }];
+        return { publishedAt: -1, createdAt: -1 };
     }
-  }
-
-  /**
-   * Uses PostgreSQL Full-Text Search (ts_rank_cd with 'simple' dictionary) combined with
-   * title exact/prefix boost for relevance sorting.
-   * Returns null if $queryRaw is not available (e.g. mocked unit tests without $queryRaw).
-   */
-  private async getRelevanceOrderedIds(
-    query: string,
-    where: Prisma.PostWhereInput,
-    skip: number,
-    limit: number,
-  ): Promise<{ ids: string[]; total: number } | null> {
-    if (typeof this.prisma.$queryRaw !== 'function') {
-      return null;
-    }
-
-    // First narrow candidate IDs safely via Prisma parameterized WHERE
-    const candidates = await this.prisma.post.findMany({
-      where,
-      select: { id: true },
-    });
-
-    if (candidates.length === 0) {
-      return { ids: [], total: 0 };
-    }
-
-    const candidateIds = candidates.map((c) => c.id);
-
-    const ranked = await this.prisma.$queryRaw<{ id: string }[]>`
-      SELECT p.id
-      FROM "posts" p
-      WHERE p.id = ANY(${candidateIds}::text[])
-      ORDER BY
-        (CASE WHEN LOWER(p.title) = LOWER(${query}) THEN 10.0 ELSE 0.0 END) +
-        (CASE WHEN LOWER(p.title) LIKE LOWER(${query + '%'}) THEN 4.0 ELSE 0.0 END) +
-        ts_rank_cd(
-          setweight(to_tsvector('simple', coalesce(p.title, '')), 'A') ||
-          setweight(to_tsvector('simple', coalesce(p.excerpt, '')), 'B') ||
-          setweight(to_tsvector('simple', coalesce(p.content, '')), 'C'),
-          plainto_tsquery('simple', ${query})
-        ) DESC,
-        p.is_featured DESC,
-        p.published_at DESC NULLS LAST
-      LIMIT ${limit} OFFSET ${skip}
-    `;
-
-    return {
-      ids: ranked.map((r) => r.id),
-      total: candidateIds.length,
-    };
   }
 }
