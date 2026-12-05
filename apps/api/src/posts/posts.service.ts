@@ -1288,7 +1288,7 @@ export class PostsService {
       .populate('authorId', 'email profile')
       .populate('categoryIds', 'name slug')
       .lean();
-    await this.publicCache?.invalidateAllPosts();
+    this.publicCache?.invalidatePrefix('public:');
     return this.formatPost(updated);
   }
 

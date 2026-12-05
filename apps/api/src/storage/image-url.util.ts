@@ -6,10 +6,10 @@ function isPrivateIpOrHost(hostname: string): boolean {
   const host = hostname.toLowerCase();
   if (BLOCKED_HOSTS.has(host)) return true;
   if (host.endsWith('.local') || host.endsWith('.internal')) return true;
-  if (/^127\./.test(host)) return true;
-  if (/^10\./.test(host)) return true;
-  if (/^192\.168\./.test(host)) return true;
-  if (/^169\.254\./.test(host)) return true;
+  if (host.startsWith('127.')) return true;
+  if (host.startsWith('10.')) return true;
+  if (host.startsWith('192.168.')) return true;
+  if (host.startsWith('169.254.')) return true;
   if (/^172\.(1[6-9]|2\d|3[01])\./.test(host)) return true;
   return false;
 }

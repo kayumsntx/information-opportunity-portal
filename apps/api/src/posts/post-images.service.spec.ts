@@ -108,6 +108,12 @@ describe('PostsService - Cloudinary & Multi-Image Management', () => {
   });
 
   it('should create a draft mixing external URLs and Cloudinary uploads with featured sync', async () => {
+    postModel.create.mockImplementationOnce(async (doc: any) => {
+      const created = { _id: postId, categoryIds: [categoryId], tags: [], ...doc };
+      postModel.findById.mockReturnValueOnce(chainable(created));
+      return created;
+    });
+
     const res = await service.createDraft(
       {
         title: 'Mixed Images Post',
