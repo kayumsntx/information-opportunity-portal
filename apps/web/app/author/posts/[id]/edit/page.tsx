@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, Suspense } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { fetchApi } from '@/lib/api';
+import PostImagesManager, { type PostImageItem } from '@/components/posts/PostImagesManager';
 
 const STATUS_COLORS: Record<string, string> = {
   DRAFT: 'bg-gray-100 text-gray-700',
@@ -22,6 +23,7 @@ interface AuthorPostDetail {
   excerpt: string | null;
   content: string;
   featuredImage: string | null;
+  images?: PostImageItem[];
   contentType: string;
   language: string;
   status: string;
@@ -61,6 +63,7 @@ function AuthorEditPostContent() {
     canonicalUrl: '',
   });
   const [changeLog, setChangeLog] = useState('');
+  const [images, setImages] = useState<PostImageItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -87,6 +90,7 @@ function AuthorEditPostContent() {
           seoDescription: p.seoDescription ?? '',
           canonicalUrl: p.canonicalUrl ?? '',
         });
+        setImages(p.images ?? []);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Failed to load post');
       } finally {
@@ -99,12 +103,19 @@ function AuthorEditPostContent() {
     setForm((prev) => ({ ...prev, [field]: e.target.value }));
   };
 
+  const handleImagesChange = useCallback((nextImages: PostImageItem[]) => {
+    setImages(nextImages);
+    const featured = nextImages.find((i) => i.isFeatured) ?? nextImages[0];
+    setForm((prev) => ({ ...prev, featuredImage: featured?.url ?? '' }));
+  }, []);
+
   const save = useCallback(async () => {
     setSaving(true);
     setError('');
     try {
       const payload = {
         ...form,
+        images,
         categoryIds: form.categoryIds.split(',').map((s) => s.trim()).filter(Boolean),
         tags: form.tags.split(',').map((s) => s.trim()).filter(Boolean),
         sourcePublicationDate: form.sourcePublicationDate || undefined,
@@ -120,7 +131,7 @@ function AuthorEditPostContent() {
     } finally {
       setSaving(false);
     }
-  }, [form, id]);
+  }, [form, id, images]);
 
   const submitForReview = useCallback(async () => {
     setSaving(true);
@@ -204,6 +215,14 @@ function AuthorEditPostContent() {
             <label className="block text-sm font-medium mb-1">Content</label>
             <textarea disabled={!isEditable} className="w-full border rounded-lg px-3 py-2 font-mono text-sm bg-white disabled:bg-gray-100" rows={14} value={form.content} onChange={set('content')} />
           </div>
+          {isEditable && (
+            <PostImagesManager
+              postId={id}
+              mode="author"
+              images={images}
+              onChange={handleImagesChange}
+            />
+          )}
           <div>
             <label className="block text-sm font-medium mb-1">Tags (comma-separated)</label>
             <input disabled={!isEditable} className="w-full border rounded-lg px-3 py-2 bg-white disabled:bg-gray-100" value={form.tags} onChange={set('tags')} />

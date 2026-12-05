@@ -4,6 +4,7 @@ import { useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { fetchApi } from '@/lib/api';
 import SeoPreviewCard from '@/components/seo/SeoPreviewCard';
+import PostImagesManager, { type PostImageItem } from '@/components/posts/PostImagesManager';
 
 const CONTENT_TYPES = ['JOB', 'EDUCATION', 'SCHOLARSHIP', 'MIGRATION', 'TRAINING', 'CAREER_GUIDE', 'GENERAL_ARTICLE'];
 
@@ -38,8 +39,15 @@ export default function AuthorCreatePostPage() {
     ogImage: '',
     imageAlt: '',
   });
+  const [images, setImages] = useState<PostImageItem[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+
+  const handleImagesChange = useCallback((nextImages: PostImageItem[]) => {
+    setImages(nextImages);
+    const featured = nextImages.find((i) => i.isFeatured) ?? nextImages[0];
+    setForm((prev) => ({ ...prev, featuredImage: featured?.url ?? '' }));
+  }, []);
 
   const set = (field: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
     const value = e.target.value;
@@ -57,6 +65,7 @@ export default function AuthorCreatePostPage() {
       try {
         const payload = {
           ...form,
+          images,
           categoryIds: form.categoryIds.split(',').map((s) => s.trim()).filter(Boolean),
           tags: form.tags.split(',').map((s) => s.trim()).filter(Boolean),
           sourcePublicationDate: form.sourcePublicationDate || undefined,
@@ -82,7 +91,7 @@ export default function AuthorCreatePostPage() {
         setSaving(false);
       }
     },
-    [form, router],
+    [form, images, router],
   );
 
   return (
@@ -136,10 +145,11 @@ export default function AuthorCreatePostPage() {
           <label className="block text-sm font-medium mb-1">Content *</label>
           <textarea className="w-full border rounded-lg px-3 py-2 font-mono text-sm bg-white" rows={12} value={form.content} onChange={set('content')} />
         </div>
-        <div>
-          <label className="block text-sm font-medium mb-1">Featured Image URL</label>
-          <input className="w-full border rounded-lg px-3 py-2 bg-white" value={form.featuredImage} onChange={set('featuredImage')} />
-        </div>
+        <PostImagesManager
+          mode="author"
+          images={images}
+          onChange={handleImagesChange}
+        />
         <div>
           <label className="block text-sm font-medium mb-1">Tags (comma-separated)</label>
           <input className="w-full border rounded-lg px-3 py-2 bg-white" value={form.tags} onChange={set('tags')} />

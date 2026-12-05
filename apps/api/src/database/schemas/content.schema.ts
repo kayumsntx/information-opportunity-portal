@@ -142,6 +142,45 @@ export class PostSourceEmbedded {
   url!: string;
 }
 
+export enum PostImageSourceType {
+  EXTERNAL_URL = 'EXTERNAL_URL',
+  CLOUDINARY_UPLOAD = 'CLOUDINARY_UPLOAD',
+}
+
+@Schema({ _id: true })
+export class PostImageEmbedded {
+  _id?: Types.ObjectId;
+
+  @Prop({ type: String, enum: PostImageSourceType, required: true })
+  sourceType!: PostImageSourceType;
+
+  @Prop({ type: String, required: true })
+  url!: string;
+
+  @Prop({ type: String, default: null })
+  publicId?: string | null;
+
+  @Prop({ type: Number, default: null })
+  width?: number | null;
+
+  @Prop({ type: Number, default: null })
+  height?: number | null;
+
+  @Prop({ type: String, default: null })
+  format?: string | null;
+
+  @Prop({ type: Number, default: null })
+  bytes?: number | null;
+
+  @Prop({ type: Boolean, default: false })
+  isFeatured!: boolean;
+
+  @Prop({ type: Number, default: 0 })
+  order!: number;
+}
+
+export const PostImageEmbeddedSchema = SchemaFactory.createForClass(PostImageEmbedded);
+
 @Schema({ collection: 'posts', timestamps: true, toJSON: { virtuals: true }, toObject: { virtuals: true } })
 export class Post {
   @Prop({ type: String, required: true, unique: true })
@@ -185,6 +224,9 @@ export class Post {
 
   @Prop({ type: Object, default: null })
   additionalImages!: unknown;
+
+  @Prop({ type: [PostImageEmbeddedSchema], default: [] })
+  images!: PostImageEmbedded[];
 
   @Prop({ type: Object, default: null })
   attachments!: unknown;
@@ -266,6 +308,7 @@ export class Post {
 export type PostDocument = HydratedDocument<Post>;
 export const PostSchema = SchemaFactory.createForClass(Post);
 PostSchema.index({ status: 1, contentType: 1, publishedAt: -1 });
+PostSchema.index({ 'images.publicId': 1 }, { sparse: true });
 PostSchema.index({ categoryIds: 1, status: 1 });
 PostSchema.index({ title: 'text', excerpt: 'text', content: 'text', organization: 'text' });
 
@@ -312,6 +355,9 @@ export class PostRevision {
 
   @Prop({ type: Object, default: null })
   additionalImages!: unknown;
+
+  @Prop({ type: [PostImageEmbeddedSchema], default: [] })
+  images!: PostImageEmbedded[];
 
   @Prop({ type: Object, default: null })
   attachments!: unknown;

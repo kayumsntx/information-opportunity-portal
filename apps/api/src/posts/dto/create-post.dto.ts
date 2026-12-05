@@ -1,5 +1,7 @@
-import { IsString, IsOptional, IsBoolean, IsArray, IsEnum, IsUrl, IsDateString } from 'class-validator';
+import { IsString, IsOptional, IsBoolean, IsArray, IsEnum, IsUrl, IsDateString, ValidateNested } from 'class-validator';
+import { Type } from 'class-transformer';
 import { ContentType } from '../../database/enums.js';
+import { PostImageItemDto } from './post-image.dto.js';
 
 export class CreatePostDto {
   @IsString()
@@ -90,6 +92,12 @@ export class CreatePostDto {
 
   @IsOptional()
   additionalImages?: unknown;
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => PostImageItemDto)
+  images?: PostImageItemDto[];
 
   @IsOptional()
   attachments?: unknown;

@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, Suspense } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { fetchApi } from '@/lib/api';
+import PostImagesManager, { type PostImageItem } from '@/components/posts/PostImagesManager';
 
 const STATUS_COLORS: Record<string, string> = {
   DRAFT: 'bg-gray-100 text-gray-700',
@@ -28,6 +29,7 @@ function EditPostContent() {
     seoTitle: '', seoDescription: '', canonicalUrl: '', isFeatured: false,
   });
   const [revisions, setRevisions] = useState<unknown[]>([]);
+  const [images, setImages] = useState<PostImageItem[]>([]);
   const [rejectReason, setRejectReason] = useState('');
   const [approvalComment, setApprovalComment] = useState('');
   const [loading, setLoading] = useState(true);
@@ -61,6 +63,7 @@ function EditPostContent() {
           isFeatured: Boolean(p.isFeatured),
         });
         setRevisions(revs ?? []);
+        setImages((p.images as PostImageItem[]) ?? []);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Failed to load post');
       } finally {
@@ -74,12 +77,19 @@ function EditPostContent() {
     setForm((prev) => ({ ...prev, [field]: value }));
   };
 
+  const handleImagesChange = useCallback((nextImages: PostImageItem[]) => {
+    setImages(nextImages);
+    const featured = nextImages.find((i) => i.isFeatured) ?? nextImages[0];
+    setForm((prev) => ({ ...prev, featuredImage: featured?.url ?? '' }));
+  }, []);
+
   const save = useCallback(async () => {
     setSaving(true);
     setError('');
     try {
       const payload = {
         ...form,
+        images,
         categoryIds: form.categoryIds.split(',').map((s) => s.trim()).filter(Boolean),
         tags: form.tags.split(',').map((s) => s.trim()).filter(Boolean),
         sourcePublicationDate: form.sourcePublicationDate || undefined,
@@ -93,7 +103,7 @@ function EditPostContent() {
     } finally {
       setSaving(false);
     }
-  }, [form, id]);
+  }, [form, id, images]);
 
   const action = useCallback(async (act: string, body?: unknown) => {
     setSaving(true);
@@ -160,6 +170,12 @@ function EditPostContent() {
             <label className="block text-sm font-medium mb-1">Content</label>
             <textarea className="w-full border rounded-lg px-3 py-2 font-mono text-sm" rows={14} value={form.content} onChange={set('content')} />
           </div>
+          <PostImagesManager
+            postId={id}
+            mode="admin"
+            images={images}
+            onChange={handleImagesChange}
+          />
           <div>
             <label className="block text-sm font-medium mb-1">Tags (comma-separated)</label>
             <input className="w-full border rounded-lg px-3 py-2" value={form.tags} onChange={set('tags')} />

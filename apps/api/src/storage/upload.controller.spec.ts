@@ -65,7 +65,7 @@ describe('UploadController', () => {
 
     const result = await controller.uploadFile(validImage);
     expect(mockStorage.uploadFile).toHaveBeenCalledWith(expect.any(Object), 'images');
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       url: '/uploads/images/test-uuid.png',
       mimetype: 'image/png',
       size: 1024,
@@ -101,5 +101,37 @@ describe('UploadController', () => {
     };
 
     await expect(controller.uploadFile(spoofedPng)).rejects.toThrow(BadRequestException);
+  });
+
+  it('should upload multiple valid images including AVIF to posts folder', async () => {
+    const pngFile: UploadedFile = {
+      fieldname: 'files',
+      originalname: 'one.png',
+      encoding: '7bit',
+      mimetype: 'image/png',
+      size: 1024,
+      buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    };
+    const avifFile: UploadedFile = {
+      fieldname: 'files',
+      originalname: 'two.avif',
+      encoding: '7bit',
+      mimetype: 'image/avif',
+      size: 1024,
+      buffer: Buffer.from([0x00, 0x00, 0x00, 0x1c, 0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x66]),
+    };
+
+    const res = await controller.uploadImages([pngFile, avifFile], 'posts');
+    expect(res.items).toHaveLength(2);
+    expect(mockStorage.uploadFile).toHaveBeenCalledTimes(2);
+  });
+
+  it('should reject invalid or private external image URLs', async () => {
+    await expect(
+      controller.validateImageUrl({ url: 'not-a-url', checkAccessibility: false }),
+    ).rejects.toThrow(BadRequestException);
+    await expect(
+      controller.validateImageUrl({ url: 'http://127.0.0.1/secret.png', checkAccessibility: false }),
+    ).rejects.toThrow(BadRequestException);
   });
 });

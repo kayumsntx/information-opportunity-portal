@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ForbiddenException,
+  Inject,
   Injectable,
   NotFoundException,
   Optional,
@@ -10,6 +11,15 @@ import { Types, type Model } from 'mongoose';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { WalletService } from '../wallet/wallet.service.js';
 import { PublicCacheService } from '../common/cache/public-cache.service.js';
+import {
+  STORAGE_SERVICE,
+  type IStorageService,
+  type UploadedFile as StorageUploadedFile,
+} from '../storage/storage.interface.js';
+import {
+  assertValidExternalImageUrl,
+  verifyExternalImageAccessible,
+} from '../storage/image-url.util.js';
 import {
   ApprovalAction,
   ContentType,
@@ -26,6 +36,8 @@ import {
   PostApproval,
   PostApprovalDocument,
   PostDocument,
+  PostImageEmbedded,
+  PostImageSourceType,
   PostRevision,
   PostRevisionDocument,
   Tag,
@@ -39,6 +51,12 @@ import { ApprovePostDto } from './dto/approve-post.dto.js';
 import { RejectPostDto } from './dto/reject-post.dto.js';
 import { RequestChangesDto } from './dto/request-changes.dto.js';
 import { PostQueryDto } from './dto/post-query.dto.js';
+import {
+  AddExternalPostImageDto,
+  PostImageItemDto,
+  ReorderPostImagesDto,
+  SetFeaturedPostImageDto,
+} from './dto/post-image.dto.js';
 
 function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -62,6 +80,9 @@ export class PostsService {
     @Optional() private readonly notifications?: NotificationsService,
     @Optional() private readonly walletService?: WalletService,
     @Optional() private readonly publicCache?: PublicCacheService,
+    @Optional()
+    @Inject(STORAGE_SERVICE)
+    private readonly storage?: IStorageService,
   ) {}
 
   private slugify(text: string): string {
@@ -87,15 +108,134 @@ export class PostsService {
     }
   }
 
+  private getMaxPostImages(): number {
+    const parsed = Number(process.env.MAX_POST_IMAGES);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 12;
+  }
+
+  private normalizePostImages(
+    images?: PostImageItemDto[] | PostImageEmbedded[],
+  ): {
+    images: PostImageEmbedded[];
+    featuredImage: string | null;
+    additionalImages: string[];
+  } {
+    const list = images ?? [];
+    const maxImages = this.getMaxPostImages();
+    if (list.length > maxImages) {
+      throw new BadRequestException(
+        `A post can contain at most ${maxImages} images`,
+      );
+    }
+
+    if (list.length === 0) {
+      return { images: [], featuredImage: null, additionalImages: [] };
+    }
+
+    const sorted = [...list].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    let featuredAssigned = false;
+
+    const normalized: PostImageEmbedded[] = sorted.map((img, idx) => {
+      const url =
+        img.sourceType === PostImageSourceType.EXTERNAL_URL
+          ? assertValidExternalImageUrl(img.url)
+          : img.url;
+      const isFeatured = Boolean(img.isFeatured) && !featuredAssigned;
+      if (isFeatured) featuredAssigned = true;
+
+      return {
+        ...((img as PostImageItemDto).id && Types.ObjectId.isValid((img as PostImageItemDto).id!)
+          ? { _id: new Types.ObjectId((img as PostImageItemDto).id!) }
+          : (img as PostImageEmbedded)._id
+            ? { _id: (img as PostImageEmbedded)._id }
+            : { _id: new Types.ObjectId() }),
+        sourceType: img.sourceType,
+        url,
+        publicId: img.publicId ?? null,
+        width: img.width ?? null,
+        height: img.height ?? null,
+        format: img.format ?? null,
+        bytes: img.bytes ?? null,
+        isFeatured,
+        order: idx,
+      };
+    });
+
+    if (!featuredAssigned && normalized.length > 0) {
+      normalized[0].isFeatured = true;
+    }
+
+    const featured = normalized.find((i) => i.isFeatured) ?? normalized[0];
+    const additionalImages = normalized
+      .filter((i) => !i.isFeatured)
+      .map((i) => i.url);
+
+    return {
+      images: normalized,
+      featuredImage: featured?.url ?? null,
+      additionalImages,
+    };
+  }
+
+  private async safeDeleteCloudinaryAsset(
+    publicId: string | null | undefined,
+    excludePostId: string,
+  ): Promise<void> {
+    if (!publicId || !this.storage) return;
+    const refCount = await this.postModel.countDocuments({
+      _id: { $ne: excludePostId },
+      'images.publicId': publicId,
+    });
+    if (refCount > 0) {
+      return;
+    }
+    await this.storage.deleteFile(publicId);
+  }
+
   private formatPost(post: any) {
     if (!post) return null;
     const id = post._id?.toString ? post._id.toString() : post.id;
     const authorDoc = post.authorId && post.authorId._id ? post.authorId : null;
     const categories = (post.categoryIds || []) as any[];
 
+    const rawImages = Array.isArray(post.images) ? post.images : [];
+    const formattedImages =
+      rawImages.length > 0
+        ? rawImages
+            .map((img: any, idx: number) => ({
+              id: img._id?.toString ? img._id.toString() : img.id || `img-${idx}`,
+              sourceType: img.sourceType,
+              url: img.url,
+              publicId: img.publicId ?? null,
+              width: img.width ?? null,
+              height: img.height ?? null,
+              format: img.format ?? null,
+              bytes: img.bytes ?? null,
+              isFeatured: Boolean(img.isFeatured),
+              order: img.order ?? idx,
+            }))
+            .sort((a: any, b: any) => a.order - b.order)
+        : post.featuredImage
+          ? [
+              {
+                id: 'legacy-featured',
+                sourceType: PostImageSourceType.EXTERNAL_URL,
+                url: post.featuredImage,
+                publicId: null,
+                width: null,
+                height: null,
+                format: null,
+                bytes: null,
+                isFeatured: true,
+                order: 0,
+              },
+            ]
+          : [];
+
     return {
       ...post,
       id,
+      images: formattedImages,
       authorId: authorDoc ? authorDoc._id.toString() : String(post.authorId),
       author: authorDoc
         ? {
@@ -182,12 +322,17 @@ export class PostsService {
     const categoryIds = await this.validateCategoryIds(dto.categoryIds, userId);
     const tags = dto.tags && dto.tags.length > 0 ? await this.upsertTags(dto.tags) : [];
 
+    const normalizedImages =
+      dto.images !== undefined ? this.normalizePostImages(dto.images) : null;
+
     const created = await this.postModel.create({
       title: dto.title,
       slug,
       excerpt: dto.excerpt ?? null,
       content: dto.content,
-      featuredImage: dto.featuredImage ?? null,
+      featuredImage: normalizedImages
+        ? normalizedImages.featuredImage
+        : (dto.featuredImage ?? null),
       contentType: dto.contentType,
       language: dto.language ?? 'en',
       status: PostStatus.DRAFT,
@@ -198,7 +343,10 @@ export class PostsService {
       focusKeyword: dto.focusKeyword ?? null,
       ogImage: dto.ogImage ?? null,
       imageAlt: dto.imageAlt ?? null,
-      additionalImages: dto.additionalImages ?? null,
+      additionalImages: normalizedImages
+        ? normalizedImages.additionalImages
+        : (dto.additionalImages ?? null),
+      ...(normalizedImages ? { images: normalizedImages.images } : {}),
       attachments: dto.attachments ?? null,
       sourceName: dto.sourceName ?? null,
       sourceUrl: dto.sourceUrl ?? null,
@@ -318,6 +466,8 @@ export class PostsService {
       ? await this.validateCategoryIds(dto.categoryIds, userId)
       : undefined;
     const tags = dto.tags ? await this.upsertTags(dto.tags) : undefined;
+    const normalizedImages =
+      dto.images !== undefined ? this.normalizePostImages(dto.images) : null;
 
     const updated = await this.postModel
       .findByIdAndUpdate(
@@ -328,7 +478,20 @@ export class PostsService {
             slug,
             ...(dto.excerpt !== undefined && { excerpt: dto.excerpt }),
             ...(dto.content !== undefined && { content: dto.content }),
-            ...(dto.featuredImage !== undefined && { featuredImage: dto.featuredImage }),
+            ...(normalizedImages
+              ? {
+                  images: normalizedImages.images,
+                  featuredImage: normalizedImages.featuredImage,
+                  additionalImages: normalizedImages.additionalImages,
+                }
+              : {
+                  ...(dto.featuredImage !== undefined && {
+                    featuredImage: dto.featuredImage,
+                  }),
+                  ...(dto.additionalImages !== undefined && {
+                    additionalImages: dto.additionalImages,
+                  }),
+                }),
             ...(dto.contentType !== undefined && { contentType: dto.contentType }),
             ...(dto.language !== undefined && { language: dto.language }),
             ...(dto.seoTitle !== undefined && { seoTitle: dto.seoTitle }),
@@ -623,6 +786,9 @@ export class PostsService {
       });
     }
 
+    const normalizedImages =
+      dto.images !== undefined ? this.normalizePostImages(dto.images) : null;
+
     const updated = await this.postModel
       .findByIdAndUpdate(
         id,
@@ -632,7 +798,20 @@ export class PostsService {
             slug,
             ...(dto.excerpt !== undefined && { excerpt: dto.excerpt }),
             ...(dto.content !== undefined && { content: dto.content }),
-            ...(dto.featuredImage !== undefined && { featuredImage: dto.featuredImage }),
+            ...(normalizedImages
+              ? {
+                  images: normalizedImages.images,
+                  featuredImage: normalizedImages.featuredImage,
+                  additionalImages: normalizedImages.additionalImages,
+                }
+              : {
+                  ...(dto.featuredImage !== undefined && {
+                    featuredImage: dto.featuredImage,
+                  }),
+                  ...(dto.additionalImages !== undefined && {
+                    additionalImages: dto.additionalImages,
+                  }),
+                }),
             ...(dto.contentType !== undefined && { contentType: dto.contentType }),
             ...(dto.language !== undefined && { language: dto.language }),
             ...(dto.isFeatured !== undefined && { isFeatured: dto.isFeatured }),
@@ -642,7 +821,6 @@ export class PostsService {
             ...(dto.focusKeyword !== undefined && { focusKeyword: dto.focusKeyword }),
             ...(dto.ogImage !== undefined && { ogImage: dto.ogImage }),
             ...(dto.imageAlt !== undefined && { imageAlt: dto.imageAlt }),
-            ...(dto.additionalImages !== undefined && { additionalImages: dto.additionalImages }),
             ...(dto.attachments !== undefined && { attachments: dto.attachments }),
             ...(dto.sourceName !== undefined && { sourceName: dto.sourceName }),
             ...(dto.sourceUrl !== undefined && { sourceUrl: dto.sourceUrl }),
@@ -1065,5 +1243,318 @@ export class PostsService {
       .limit(10)
       .lean();
     return rows.map((r) => this.formatPost(r));
+  }
+
+  // ─── POST IMAGE MANAGEMENT ───────────────────────────────────────────────────
+
+  private async getAuthorizedPostForImages(
+    postId: string,
+    userId: string,
+    isAdmin: boolean,
+  ): Promise<PostDocument> {
+    const post = await this.postModel.findById(postId);
+    if (!post) throw new NotFoundException('Post not found');
+
+    if (!isAdmin) {
+      if (post.authorId.toString() !== userId) {
+        throw new ForbiddenException('You do not own this post');
+      }
+      for (const catId of post.categoryIds || []) {
+        await this.assertAuthorCanPostInCategory(userId, catId.toString());
+      }
+    }
+
+    return post;
+  }
+
+  private async persistPostImages(
+    post: PostDocument,
+    rawImages: PostImageEmbedded[],
+  ) {
+    const { images, featuredImage, additionalImages } =
+      this.normalizePostImages(rawImages);
+    const updated = await this.postModel
+      .findByIdAndUpdate(
+        post._id,
+        {
+          $set: {
+            images,
+            featuredImage,
+            additionalImages,
+          },
+        },
+        { new: true },
+      )
+      .populate('authorId', 'email profile')
+      .populate('categoryIds', 'name slug')
+      .lean();
+    await this.publicCache?.invalidateAllPosts();
+    return this.formatPost(updated);
+  }
+
+  async uploadPostImages(
+    postId: string,
+    files: StorageUploadedFile[],
+    userId: string,
+    isAdmin: boolean,
+  ) {
+    if (!this.storage) {
+      throw new BadRequestException('Storage service is not available');
+    }
+    if (!files || files.length === 0) {
+      throw new BadRequestException('At least one image file is required');
+    }
+
+    const post = await this.getAuthorizedPostForImages(postId, userId, isAdmin);
+    const existingImages: PostImageEmbedded[] = [...(post.images || [])];
+    const maxImages = this.getMaxPostImages();
+
+    if (existingImages.length + files.length > maxImages) {
+      throw new BadRequestException(
+        `Uploading ${files.length} images exceeds the limit of ${maxImages} images per post`,
+      );
+    }
+
+    const uploadedPublicIds: string[] = [];
+    try {
+      const newImages: PostImageEmbedded[] = [];
+      for (let i = 0; i < files.length; i++) {
+        const asset = this.storage.uploadAsset
+          ? await this.storage.uploadAsset(files[i], 'posts')
+          : {
+              url: await this.storage.uploadFile(files[i], 'posts'),
+              secureUrl: '',
+              sourceType: 'LOCAL_UPLOAD' as const,
+            };
+        if (asset.publicId) uploadedPublicIds.push(asset.publicId);
+
+        newImages.push({
+          _id: new Types.ObjectId(),
+          sourceType: PostImageSourceType.CLOUDINARY_UPLOAD,
+          url: asset.secureUrl || asset.url,
+          publicId: asset.publicId ?? null,
+          width: asset.width ?? null,
+          height: asset.height ?? null,
+          format: asset.format ?? null,
+          bytes: asset.bytes ?? files[i].size,
+          isFeatured: existingImages.length === 0 && i === 0,
+          order: existingImages.length + i,
+        });
+      }
+
+      return await this.persistPostImages(post, [...existingImages, ...newImages]);
+    } catch (error) {
+      for (const publicId of uploadedPublicIds) {
+        await this.safeDeleteCloudinaryAsset(publicId, post._id.toString()).catch(
+          () => undefined,
+        );
+      }
+      throw error;
+    }
+  }
+
+  async addExternalPostImage(
+    postId: string,
+    dto: AddExternalPostImageDto,
+    userId: string,
+    isAdmin: boolean,
+  ) {
+    const post = await this.getAuthorizedPostForImages(postId, userId, isAdmin);
+    const existingImages: PostImageEmbedded[] = [...(post.images || [])];
+    const maxImages = this.getMaxPostImages();
+
+    if (existingImages.length + 1 > maxImages) {
+      throw new BadRequestException(
+        `A post can contain at most ${maxImages} images`,
+      );
+    }
+
+    const verifiedUrl =
+      dto.checkAccessibility !== false
+        ? (await verifyExternalImageAccessible(dto.url)).url
+        : assertValidExternalImageUrl(dto.url);
+
+    const updatedList = existingImages.map((img) =>
+      dto.isFeatured ? { ...img, isFeatured: false } : img,
+    );
+    updatedList.push({
+      _id: new Types.ObjectId(),
+      sourceType: PostImageSourceType.EXTERNAL_URL,
+      url: verifiedUrl,
+      publicId: null,
+      width: null,
+      height: null,
+      format: null,
+      bytes: null,
+      isFeatured: Boolean(dto.isFeatured) || existingImages.length === 0,
+      order: existingImages.length,
+    });
+
+    return this.persistPostImages(post, updatedList);
+  }
+
+  async replacePostImage(
+    postId: string,
+    imageId: string,
+    file: StorageUploadedFile,
+    userId: string,
+    isAdmin: boolean,
+  ) {
+    if (!this.storage) {
+      throw new BadRequestException('Storage service is not available');
+    }
+    if (!file) {
+      throw new BadRequestException('Replacement image file is required');
+    }
+
+    const post = await this.getAuthorizedPostForImages(postId, userId, isAdmin);
+    const existingImages: PostImageEmbedded[] = [...(post.images || [])];
+    const idx = existingImages.findIndex(
+      (img) => img._id?.toString() === imageId,
+    );
+    if (idx === -1) {
+      throw new NotFoundException(`Image '${imageId}' not found on this post`);
+    }
+
+    const previous = existingImages[idx];
+
+    // 1. Upload new image first
+    const asset = this.storage.uploadAsset
+      ? await this.storage.uploadAsset(file, 'posts')
+      : {
+          url: await this.storage.uploadFile(file, 'posts'),
+          secureUrl: '',
+          sourceType: 'LOCAL_UPLOAD' as const,
+        };
+
+    // 2. Update MongoDB only after successful upload
+    const updatedList = [...existingImages];
+    updatedList[idx] = {
+      _id: previous._id ?? new Types.ObjectId(),
+      sourceType: PostImageSourceType.CLOUDINARY_UPLOAD,
+      url: asset.secureUrl || asset.url,
+      publicId: asset.publicId ?? null,
+      width: asset.width ?? null,
+      height: asset.height ?? null,
+      format: asset.format ?? null,
+      bytes: asset.bytes ?? file.size,
+      isFeatured: previous.isFeatured,
+      order: previous.order,
+    };
+
+    let result;
+    try {
+      result = await this.persistPostImages(post, updatedList);
+    } catch (dbErr) {
+      if (asset.publicId) {
+        await this.safeDeleteCloudinaryAsset(
+          asset.publicId,
+          post._id.toString(),
+        ).catch(() => undefined);
+      }
+      throw dbErr;
+    }
+
+    // 3. Delete old Cloudinary image only after DB update succeeds & no other references exist
+    if (
+      previous.sourceType === PostImageSourceType.CLOUDINARY_UPLOAD &&
+      previous.publicId &&
+      previous.publicId !== asset.publicId
+    ) {
+      await this.safeDeleteCloudinaryAsset(
+        previous.publicId,
+        post._id.toString(),
+      ).catch(() => undefined);
+    }
+
+    return result;
+  }
+
+  async removePostImage(
+    postId: string,
+    imageId: string,
+    userId: string,
+    isAdmin: boolean,
+  ) {
+    const post = await this.getAuthorizedPostForImages(postId, userId, isAdmin);
+    const existingImages: PostImageEmbedded[] = [...(post.images || [])];
+    const target = existingImages.find((img) => img._id?.toString() === imageId);
+    if (!target) {
+      throw new NotFoundException(`Image '${imageId}' not found on this post`);
+    }
+
+    const remaining = existingImages.filter(
+      (img) => img._id?.toString() !== imageId,
+    );
+    const result = await this.persistPostImages(post, remaining);
+
+    if (
+      target.sourceType === PostImageSourceType.CLOUDINARY_UPLOAD &&
+      target.publicId
+    ) {
+      await this.safeDeleteCloudinaryAsset(
+        target.publicId,
+        post._id.toString(),
+      ).catch(() => undefined);
+    }
+
+    return result;
+  }
+
+  async setFeaturedPostImage(
+    postId: string,
+    dto: SetFeaturedPostImageDto,
+    userId: string,
+    isAdmin: boolean,
+  ) {
+    const post = await this.getAuthorizedPostForImages(postId, userId, isAdmin);
+    const existingImages: PostImageEmbedded[] = [...(post.images || [])];
+    if (existingImages.length === 0) {
+      throw new BadRequestException('Post has no images');
+    }
+
+    const matched = existingImages.some(
+      (img) =>
+        (dto.imageId && img._id?.toString() === dto.imageId) ||
+        (dto.url && img.url === dto.url),
+    );
+    if (!matched) {
+      throw new NotFoundException('Specified image not found on this post');
+    }
+
+    const updatedList = existingImages.map((img) => ({
+      ...img,
+      isFeatured:
+        (dto.imageId && img._id?.toString() === dto.imageId) ||
+        Boolean(dto.url && img.url === dto.url),
+    }));
+
+    return this.persistPostImages(post, updatedList);
+  }
+
+  async reorderPostImages(
+    postId: string,
+    dto: ReorderPostImagesDto,
+    userId: string,
+    isAdmin: boolean,
+  ) {
+    const post = await this.getAuthorizedPostForImages(postId, userId, isAdmin);
+    const existingImages: PostImageEmbedded[] = [...(post.images || [])];
+    const orderIndex = new Map(dto.orderedKeys.map((key, idx) => [key, idx]));
+
+    const sorted = [...existingImages].sort((a, b) => {
+      const aKey = a._id?.toString() ?? a.url;
+      const bKey = b._id?.toString() ?? b.url;
+      const aOrder = orderIndex.get(aKey) ?? orderIndex.get(a.url) ?? Number.MAX_SAFE_INTEGER;
+      const bOrder = orderIndex.get(bKey) ?? orderIndex.get(b.url) ?? Number.MAX_SAFE_INTEGER;
+      return aOrder - bOrder;
+    });
+
+    const reordered = sorted.map((img, idx) => ({
+      ...img,
+      order: idx,
+    }));
+
+    return this.persistPostImages(post, reordered);
   }
 }

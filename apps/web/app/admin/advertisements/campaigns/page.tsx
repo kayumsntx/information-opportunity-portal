@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { fetchApi } from '@/lib/api';
+import ImageUploader from '@/components/upload/ImageUploader';
 
 interface CampaignRow {
   id: string;
@@ -106,6 +107,13 @@ export default function AdminAdCampaignsPage() {
           <input required type="datetime-local" value={form.startDate} onChange={(e) => setForm((p) => ({ ...p, startDate: e.target.value }))} className="border rounded-xl px-3 py-2 text-sm" />
           <input required type="datetime-local" value={form.endDate} onChange={(e) => setForm((p) => ({ ...p, endDate: e.target.value }))} className="border rounded-xl px-3 py-2 text-sm" />
         </div>
+        <ImageUploader
+          folder="ads"
+          label="Or Upload Banner Image (Cloudinary)"
+          value={form.bannerImageUrl}
+          onChange={(url) => setForm((p) => ({ ...p, bannerImageUrl: url }))}
+          allowExternalUrl={false}
+        />
         <button type="submit" className="px-4 py-2 bg-indigo-600 text-white text-sm rounded-xl">Create Campaign</button>
       </form>
 

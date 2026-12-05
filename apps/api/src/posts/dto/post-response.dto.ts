@@ -16,6 +16,18 @@ export class PostResponseDto {
   seoDescription?: string | null;
   canonicalUrl?: string | null;
   additionalImages?: unknown;
+  images?: Array<{
+    id?: string;
+    sourceType: string;
+    url: string;
+    publicId?: string | null;
+    width?: number | null;
+    height?: number | null;
+    format?: string | null;
+    bytes?: number | null;
+    isFeatured: boolean;
+    order: number;
+  }>;
   attachments?: unknown;
   sourceName?: string | null;
   sourceUrl?: string | null;

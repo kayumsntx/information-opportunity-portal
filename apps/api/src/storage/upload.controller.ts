@@ -1,22 +1,63 @@
 import {
+  BadRequestException,
+  Body,
   Controller,
+  Inject,
   Post,
+  Query,
+  UploadedFile,
+  UploadedFiles,
   UseGuards,
   UseInterceptors,
-  UploadedFile,
-  BadRequestException,
-  Inject,
 } from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
+import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
+import { Throttle } from '@nestjs/throttler';
+import { IsBoolean, IsOptional, IsString } from 'class-validator';
 import * as path from 'path';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
+import {
+  assertValidExternalImageUrl,
+  verifyExternalImageAccessible,
+} from './image-url.util.js';
 import { STORAGE_SERVICE } from './storage.interface.js';
-import type { IStorageService, UploadedFile as IUploadedFile } from './storage.interface.js';
+import type {
+  IStorageService,
+  UploadAssetResult,
+  UploadedFile as IUploadedFile,
+} from './storage.interface.js';
 
-const ALLOWED_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
-const ALLOWED_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.pdf']);
+const ALLOWED_IMAGE_MIME_TYPES = [
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/avif',
+];
+const ALLOWED_MIME_TYPES = [...ALLOWED_IMAGE_MIME_TYPES, 'application/pdf'];
+const ALLOWED_IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.avif']);
+const ALLOWED_EXTENSIONS = new Set([...ALLOWED_IMAGE_EXTENSIONS, '.pdf']);
+const ALLOWED_FOLDERS = new Set([
+  'images',
+  'posts',
+  'avatars',
+  'authors',
+  'categories',
+  'groups',
+  'ads',
+  'documents',
+]);
 const IMAGE_MAX_SIZE = 10 * 1024 * 1024; // 10MB
-const PDF_MAX_SIZE = 20 * 1024 * 1024;   // 20MB
+const PDF_MAX_SIZE = 20 * 1024 * 1024; // 20MB
+const MAX_MULTI_UPLOAD = 10;
+
+export class ValidateImageUrlDto {
+  @IsString()
+  url!: string;
+
+  @IsOptional()
+  @IsBoolean()
+  checkAccessibility?: boolean;
+}
 
 @Controller('api/v1/upload')
 @UseGuards(JwtAuthGuard)
@@ -58,25 +99,37 @@ export class UploadController {
         buffer.subarray(8, 12).toString('ascii') === 'WEBP'
       );
     }
+    if (ext === '.avif') {
+      return (
+        buffer.length >= 12 &&
+        buffer.subarray(4, 8).toString('ascii') === 'ftyp' &&
+        (buffer.subarray(8, 12).toString('ascii') === 'avif' ||
+          buffer.subarray(8, 12).toString('ascii') === 'avis' ||
+          buffer.subarray(8, 12).toString('ascii') === 'mif1')
+      );
+    }
     if (ext === '.pdf') {
       return buffer.length >= 4 && buffer.subarray(0, 4).toString('ascii') === '%PDF';
     }
     return false;
   }
 
-  @Post()
-  @UseInterceptors(FileInterceptor('file'))
-  async uploadFile(
-    @UploadedFile() file: IUploadedFile | undefined,
-  ) {
-    if (!file) {
-      throw new BadRequestException('No file provided');
-    }
+  private sanitizeFolder(folder?: string, fallback = 'images'): string {
+    const clean = (folder || fallback).trim().toLowerCase();
+    return ALLOWED_FOLDERS.has(clean) ? clean : fallback;
+  }
 
+  private validateAndSanitizeFile(
+    file: IUploadedFile,
+    imagesOnly = false,
+  ): IUploadedFile {
     const ext = path.extname(file.originalname).toLowerCase();
-    if (!ALLOWED_EXTENSIONS.has(ext) || !ALLOWED_MIME_TYPES.includes(file.mimetype)) {
+    const allowedExts = imagesOnly ? ALLOWED_IMAGE_EXTENSIONS : ALLOWED_EXTENSIONS;
+    const allowedMimes = imagesOnly ? ALLOWED_IMAGE_MIME_TYPES : ALLOWED_MIME_TYPES;
+
+    if (!allowedExts.has(ext) || !allowedMimes.includes(file.mimetype)) {
       throw new BadRequestException(
-        `Unsupported file type: ${file.mimetype}. Allowed: ${ALLOWED_MIME_TYPES.join(', ')}`,
+        `Unsupported file type: ${file.mimetype}. Allowed: ${allowedMimes.join(', ')}`,
       );
     }
 
@@ -91,9 +144,7 @@ export class UploadController {
       );
     }
 
-    const folder = file.mimetype === 'application/pdf' ? 'documents' : 'images';
-
-    const uploadedFile: IUploadedFile = {
+    return {
       fieldname: file.fieldname,
       originalname: path.basename(file.originalname),
       encoding: file.encoding,
@@ -101,9 +152,92 @@ export class UploadController {
       size: file.size,
       buffer: file.buffer,
     };
+  }
 
+  private async storeFile(
+    uploadedFile: IUploadedFile,
+    folder: string,
+  ): Promise<UploadAssetResult> {
+    if (this.storage.uploadAsset) {
+      return this.storage.uploadAsset(uploadedFile, folder);
+    }
     const url = await this.storage.uploadFile(uploadedFile, folder);
+    return {
+      url,
+      secureUrl: url,
+      bytes: uploadedFile.size,
+      sourceType: 'LOCAL_UPLOAD',
+    };
+  }
 
-    return { url, mimetype: file.mimetype, size: file.size };
+  @Post()
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  @UseInterceptors(FileInterceptor('file'))
+  async uploadFile(
+    @UploadedFile() file: IUploadedFile | undefined,
+    @Query('folder') folder?: string,
+  ) {
+    if (!file) {
+      throw new BadRequestException('No file provided');
+    }
+
+    const sanitized = this.validateAndSanitizeFile(file, false);
+    const targetFolder =
+      sanitized.mimetype === 'application/pdf'
+        ? 'documents'
+        : this.sanitizeFolder(folder, 'images');
+
+    const asset = await this.storeFile(sanitized, targetFolder);
+
+    return {
+      ...asset,
+      mimetype: sanitized.mimetype,
+      size: sanitized.size,
+    };
+  }
+
+  @Post('images')
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @UseInterceptors(FilesInterceptor('files', MAX_MULTI_UPLOAD))
+  async uploadImages(
+    @UploadedFiles() files: IUploadedFile[] | undefined,
+    @Query('folder') folder?: string,
+  ) {
+    if (!files || files.length === 0) {
+      throw new BadRequestException('At least one image file is required');
+    }
+
+    if (files.length > MAX_MULTI_UPLOAD) {
+      throw new BadRequestException(
+        `Too many files. Maximum ${MAX_MULTI_UPLOAD} images per request.`,
+      );
+    }
+
+    const sanitizedFiles = files.map((file) => this.validateAndSanitizeFile(file, true));
+    const targetFolder = this.sanitizeFolder(folder, 'images');
+
+    const items = await Promise.all(
+      sanitizedFiles.map(async (file) => {
+        const asset = await this.storeFile(file, targetFolder);
+        return {
+          ...asset,
+          originalname: file.originalname,
+          mimetype: file.mimetype,
+          size: file.size,
+        };
+      }),
+    );
+
+    return { items };
+  }
+
+  @Post('validate-url')
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  async validateImageUrl(@Body() dto: ValidateImageUrlDto) {
+    if (dto.checkAccessibility !== false) {
+      return verifyExternalImageAccessible(dto.url);
+    }
+    const url = assertValidExternalImageUrl(dto.url);
+    return { valid: true, accessible: null, url, contentType: null };
   }
 }

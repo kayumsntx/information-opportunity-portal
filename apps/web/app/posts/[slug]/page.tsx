@@ -22,6 +22,12 @@ interface PublicPostDetail {
   excerpt: string | null;
   content: string;
   featuredImage: string | null;
+  images?: Array<{
+    id?: string;
+    url: string;
+    isFeatured?: boolean;
+    order?: number;
+  }>;
   ogImage: string | null;
   imageAlt: string | null;
   focusKeyword: string | null;
@@ -215,6 +221,26 @@ async function PostDetailContent({
       <div className="prose prose-slate max-w-none whitespace-pre-wrap text-slate-800 leading-relaxed">
         {post.content}
       </div>
+
+      {post.images && post.images.filter((img) => !img.isFeatured && img.url !== post.featuredImage).length > 0 && (
+        <section className="mt-8 space-y-3" aria-label="Post image gallery">
+          <h2 className="text-lg font-semibold text-slate-900">Gallery</h2>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {post.images
+              .filter((img) => !img.isFeatured && img.url !== post.featuredImage)
+              .map((img, idx) => (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  key={img.id || `${img.url}-${idx}`}
+                  src={img.url}
+                  alt={`${post.title} image ${idx + 1}`}
+                  loading="lazy"
+                  className="w-full h-56 object-cover rounded-xl border border-slate-200"
+                />
+              ))}
+          </div>
+        </section>
+      )}
 
       {post.sourceUrl && (
         <div className="mt-6 text-xs text-slate-500">
