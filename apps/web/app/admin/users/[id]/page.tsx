@@ -39,7 +39,7 @@ interface UserDetail {
   roles: RoleItem[];
   authorProfile: {
     id: string;
-    penName: string | null;
+    displayName: string;
     authorType: string;
     status: string;
     assignedCategories: Array<{ id: string; name: string; slug: string }>;
@@ -304,9 +304,9 @@ export default function AdminUserDetailPage() {
           {detail.authorProfile ? (
             <div className="space-y-3 text-sm">
               <div className="flex justify-between py-2 border-b border-slate-100">
-                <span className="text-slate-500">Pen Name</span>
+                <span className="text-slate-500">Author Display Name</span>
                 <span className="font-medium text-slate-900">
-                  {detail.authorProfile.penName || '—'}
+                  {detail.authorProfile.displayName || '—'}
                 </span>
               </div>
               <div className="flex justify-between py-2 border-b border-slate-100">

@@ -227,7 +227,7 @@ export class AdminUsersService {
       authorProfile: authorProfile
         ? {
             id: authorProfile._id.toString(),
-            penName: authorProfile.penName,
+            displayName: authorProfile.displayName,
             authorType: authorProfile.authorType,
             status: authorProfile.status,
             assignedCategories: (authorProfile.assignedCategoryIds || []).map((c) => ({
